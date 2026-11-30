@@ -26,13 +26,14 @@ from .protocol import AppClient, FrameError
 from .native_image import panel_bytes
 from .replacement import Replacement
 from .library import Library
+from .official_cloud import OfficialCloud
 
 DOMAIN='switchbot_frame_control'
 FRAME_SCHEMA=vol.Schema({
     vol.Optional('id'):cv.slug,vol.Optional('name'):cv.string,
     vol.Optional('model',default='frame2'):vol.In(['frame1','frame2']),
     vol.Optional('connection_mode'):vol.In(['local','hybrid','wifi']),
-    vol.Optional('panel_size'):vol.In(['7.3','13.3','31.5']),
+    vol.Optional('panel_size'):vol.In(['7.1','7.3','13.3','31.5']),
     vol.Optional('credentials_file'):cv.string,vol.Required('device_id'):cv.string,
     vol.Optional('local_key_file',default='frame_local_private.json'):cv.string,
     vol.Optional('baby_image_file',default='frame_baby_asleep.jpg'):cv.string,
@@ -55,7 +56,8 @@ def frame_configs(settings):
         item.setdefault('local_key_file','frame_local_private.json')
         item.setdefault('baby_image_file','frame_baby_asleep.jpg')
         size=item.get('panel_size','7.3' if item.get('model')=='frame1' else '13.3')
-        if item.get('model','frame2')=='frame2' and size!='13.3':raise FrameError('Only the 13.3-inch Frame 2 profile is validated')
+        if item.get('model','frame2')=='frame2' and size not in ('7.1','13.3'):raise FrameError('Unsupported Frame 2 size')
+        if item.get('model')=='frame1' and size not in ('7.3','13.3','31.5'):raise FrameError('Unsupported original frame size')
         item['panel_size']=size
         device=item['device_id'].replace(':','').upper()
         if item['id'] in ids or device in devices or item['status_entity'] in entities or item['local_key_file'] in key_files:
@@ -79,10 +81,10 @@ class FrameRegistry:
     def descriptions(self):
         return [{'id':m.frame_id,'name':m.name,'status_entity':m.entity_id,
                  'notification_configured':bool(m.config.get('waterfall_entity')),'waterfall_entity':m.config.get('waterfall_entity'),
-                 'local_ready':bool(m.local_key),'model':m.config.get('model','frame2'),
+                 'official_wifi':bool(m.config.get('_official_cloud',{}).get('enabled') and m.connection_mode()=='wifi' and m.config.get('model')=='frame2'),'local_ready':bool(m.local_key),'model':m.config.get('model','frame2'),
                  'panel_size':m.config.get('panel_size','7.3' if m.config.get('model')=='frame1' else '13.3'),
-                 'width':{'7.3':800,'13.3':1600,'31.5':2560}[m.config.get('panel_size','7.3' if m.config.get('model')=='frame1' else '13.3')],
-                 'height':{'7.3':480,'13.3':1200,'31.5':1440}[m.config.get('panel_size','7.3' if m.config.get('model')=='frame1' else '13.3')],
+                 'width':{'7.1':1600,'7.3':800,'13.3':1600,'31.5':2560}[m.config.get('panel_size','7.3' if m.config.get('model')=='frame1' else '13.3')],
+                 'height':{'7.1':1200,'7.3':480,'13.3':1200,'31.5':1440}[m.config.get('panel_size','7.3' if m.config.get('model')=='frame1' else '13.3')],
                  'layout':getattr(m,'data',{}).get('layout',{'orientation':'landscape','flipped':False}),
                  'layout_revision':getattr(m,'data',{}).get('layout_revision',0),
                  'wifi_available':bool(m.config.get('credentials_file'))} for m in self.managers.values()]
@@ -172,6 +174,7 @@ class Manager:
              'baby_retained_for_local_control':bool(self.local_key),
              'download_wait':self.data.get('last_download_wait',[]),
              'last_transfer':self.data.get('last_transfer',{}),
+             'last_official_delivery':dict(self.data.get('last_official_delivery',{})),
              'archive_available':bool(self.data.get('last_archived_art')),
              'layout':dict(self.data.get('layout',{'orientation':'landscape','flipped':False})),
              'layout_revision':self.data.get('layout_revision',0),
@@ -190,7 +193,11 @@ class Manager:
     def connection_mode(self):
         return self.data.get('connection_mode',self.config.get('connection_mode','hybrid' if self.config.get('model')=='frame1' else 'local'))
 
+
+
     async def set_connection_mode(self,mode):
+        if self.config.get('panel_size')=='7.1' and mode!='wifi':
+            raise FrameError('The 7.1-inch Frame 2 profile is validated for Wi-Fi uploads only')
         if mode not in ('local','hybrid','wifi'):raise FrameError('Choose local, hybrid or wifi mode')
         async with self.lock:
             if mode!='local' and not self.config.get('credentials_file'):
@@ -394,6 +401,8 @@ class Manager:
         return {'sent':self.last_storage_verified,'accepted':True,'local_storage_verified':self.last_storage_verified,
                 'display_verified':False,'cloud_storage_reported':self.data.get('last_cloud_storage_reported',False),
                 'transport':self.last_transport,'cloud_upload':True}
+
+
 
     async def select_image(self,index):
         index=self.check_index(index)
@@ -742,6 +751,11 @@ class Manager:
                 self.data['art_override']=True;await self.save()
             self.publish('uploading')
             try:
+                if self.config.get('_official_cloud',{}).get('enabled') and self.connection_mode()=='wifi':
+                    if self.data.get('library_mode') or replace_index is not None or self.data.get('pending_replacement'):
+                        raise FrameError('Resolve library or replacement work before using official uploads')
+                    content=await self.hass.async_add_executor_job(jpeg_bytes,raw)
+                    return await OfficialCloud(self).submit(content)
                 if self.data.get('library_mode'):
                     if replace_index is not None:
                         raise FrameError('Library mode never pre-deletes an artwork; resume without replacement confirmation')
@@ -820,7 +834,7 @@ class PrepareView(HomeAssistantView):
                 if size>MAX_SOURCE_FILE:return web.json_response({'error':'Choose an original picture smaller than 64 MB'},status=413)
                 chunks.append(chunk)
             if not size:raise FrameError('Choose a picture first')
-            bound={'7.3':800,'13.3':1600,'31.5':2560}[manager.config.get('panel_size','7.3' if manager.config.get('model')=='frame1' else '13.3')]
+            bound={'7.1':1600,'7.3':800,'13.3':1600,'31.5':2560}[manager.config.get('panel_size','7.3' if manager.config.get('model')=='frame1' else '13.3')]
             async with self.processing:
                 content=await manager.hass.async_add_executor_job(prepare_source,b''.join(chunks),bound)
             return web.json_response({'image':base64.b64encode(content).decode(),'bound':bound})
@@ -988,14 +1002,14 @@ async def async_setup(hass,config):
             if manager.desired():manager.schedule()
             else:
                 manager.last_action='Ready. Existing frame picture left unchanged.';manager.publish('ready')
-            Library(manager).queue_cleanup();Library(manager).queue_delivery()
+            Library(manager).queue_cleanup();Library(manager).queue_delivery();OfficialCloud(manager).queue()
     hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED,started)
     for manager in managers.values():manager.publish()
     if hasattr(hass.http,'async_register_static_paths'):
         from homeassistant.components.http import StaticPathConfig
         from homeassistant.components.frontend import add_extra_js_url
         await hass.http.async_register_static_paths([StaticPathConfig('/switchbot_frame_control/frame-upload-card.js',str(Path(__file__).parent/'frontend/frame-upload-card.js'),True)])
-        add_extra_js_url(hass,'/switchbot_frame_control/frame-upload-card.js?v=0.7.2-beta.1')
+        add_extra_js_url(hass,'/switchbot_frame_control/frame-upload-card.js?v=0.7.3-beta.9')
     return True
 
 
@@ -1008,6 +1022,8 @@ async def async_setup_entry(hass,entry):
             if entry.options[field]:settings[field]=entry.options[field]
             else:settings.pop(field,None)
     settings.update(_entry_id=entry.entry_id,_entry_seed=entry.data['seed'],_entry_local=entry.data.get('local'))
+    settings['_official_cloud']={'enabled':entry.options.get('official_wifi',False),
+        'token':entry.options.get('switchbot_api_token',''),'secret':entry.options.get('switchbot_api_secret','')}
     settings['_generation']={k:entry.options.get(k,'') for k in ('cloudflare_account_id','cloudflare_api_token')}
     settings=frame_configs({'frames':[settings]})[0]
     if settings['id'] in registry.managers or any(m.client.device==settings['device_id'] for m in registry.managers.values()):
@@ -1034,7 +1050,7 @@ async def async_setup_entry(hass,entry):
     # entry added while HA is already running reconciles only an active switch.
     if hass.is_running:
         if manager.desired():manager.schedule()
-        Library(manager).queue_cleanup();Library(manager).queue_delivery()
+        Library(manager).queue_cleanup();Library(manager).queue_delivery();OfficialCloud(manager).queue()
     return True
 
 async def async_unload_entry(hass,entry):
