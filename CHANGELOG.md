@@ -1,3 +1,7 @@
+## Unreleased
+
+Add opt-in official OpenAPI Wi-Fi uploads and cloud-reported image-change feedback for Frame 2, including a 7.1-inch profile physically validated on firmware v2.2. Bluetooth transfer diagnostics and experimental selection retries are excluded from this contribution.
+
 # 0.7.2-beta.1 — 20 November 2026
 
 - Optional original 31.5-inch Wi-Fi library sends now save the source and return pending before image preparation, registration and delivery waits. A bounded background worker resumes after restart and retries the same registration without creating another album entry.

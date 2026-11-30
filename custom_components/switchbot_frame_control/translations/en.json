@@ -18,7 +18,7 @@
       },
       "details": {
         "title": "Choose how this frame works",
-        "description": "Bluetooth-only image upload is supported for the 13.3-inch Frame 2. Original frames need Wi-Fi and SwitchBot cloud for new pictures. Retaining cloud sign-in is optional for Bluetooth-only use. Notification settings are optional.",
+        "description": "Bluetooth-only image upload is supported for the 13.3-inch Frame 2. The 7.1-inch Frame 2 profile is experimental: Wi-Fi image display has been tested, but automatic delivery is still being validated and Bluetooth delivery remains unverified. Original frames need Wi-Fi and SwitchBot cloud for new pictures. Retaining cloud sign-in is optional for Bluetooth-only use. Notification settings are optional.",
         "data": {
           "name": "Name in Home Assistant",
           "panel_size": "Screen size (inches)",
@@ -43,15 +43,21 @@
   "options": {
     "step": {
       "init": {
-        "title": "Notification and optional AI generation",
-        "description": "Cloudflare receives generation prompts using your account. Leave its fields empty to use uploaded photos only. Your token stays in Home Assistant.",
+        "title": "Notifications, generation and Wi-Fi uploads",
+        "description": "Optional official Wi-Fi uploads use your SwitchBot OpenAPI credentials. One upload is followed by status checks without automatic resending. Credentials are stored privately in Home Assistant.",
         "data": {
           "waterfall_entity": "Notification switch (blank disables)",
           "baby_image_file": "Notification image path",
           "cloudflare_account_id": "Cloudflare account ID (optional)",
-          "cloudflare_api_token": "Cloudflare Workers AI token (optional)"
+          "cloudflare_api_token": "Cloudflare Workers AI token (optional)",
+          "official_wifi": "Use official API for Frame 2 Wi-Fi uploads (experimental)",
+          "switchbot_api_token": "SwitchBot OpenAPI token",
+          "switchbot_api_secret": "SwitchBot OpenAPI secret"
         }
       }
+    },
+    "error": {
+      "official_credentials": "Official Wi-Fi requires Frame 2 and both SwitchBot OpenAPI credentials."
     }
   }
 }

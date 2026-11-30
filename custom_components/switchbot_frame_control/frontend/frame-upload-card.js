@@ -151,7 +151,10 @@ class FrameUploadCard extends HTMLElement {
     result.textContent='';const preparation={frame:this.selectedFrame};this.sourcePreparation=preparation;this.updateStatus();
     try{
       const response=await this._hass.fetchWithAuth('/api/switchbot_frame_control/prepare?frame_id='+encodeURIComponent(this.targetFrame()),{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:file});
-      const prepared=await response.json();if(!response.ok)throw new Error(prepared.error||'Could not prepare the picture.');
+      if(response.status===413)throw new Error('The server or reverse proxy rejected this photo as too large. Check its upload-size limit; Home Assistant accepts originals up to 64 MB.');
+      let prepared;
+      try{prepared=await response.json();}catch{throw new Error(`Photo preparation returned an unreadable response (HTTP ${response.status||'unknown'}). Check the reverse proxy and Home Assistant logs.`);}
+      if(!response.ok)throw new Error(prepared.error||`Could not prepare the picture (HTTP ${response.status}).`);
       if(this.shadowRoot.querySelector('input').files[0]!==file)return;
       this.preparedSource=true;this.preparedBound=prepared.bound;this.sourceURL='data:image/jpeg;base64,'+prepared.image;
       await this.refreshPreview();
@@ -337,6 +340,17 @@ class FrameUploadCard extends HTMLElement {
     if(op?.submitting)return {kind:'pending',label:op.phase==='submitting'?'Submitting picture; waiting for delivery acknowledgement':'Preparing picture for delivery'};
     if(op?.error)return {kind:'error',error:op.error};
     if(op?.verified)return {kind:'complete',label:'Current picture verified stored and selected; physical display not inspected'};
+    if(op?.cloudDelivery){
+      const official=state?.attributes?.last_official_delivery;
+      if(op.cloudDelivery.operation_id){
+        const d=official?.operation_id===op.cloudDelivery.operation_id?official:op.cloudDelivery;
+        if(d.stage==='cloud_image_changed')return {kind:'complete',label:'SwitchBot cloud reports a changed image after upload. Physical screen not visually verified.'};
+        if(d.stage==='unconfirmed')return {kind:'accepted',label:'Delivery unconfirmed after five minutes. Check the frame before sending again.'};
+        if(d.stage==='rejected')return {kind:'error',error:'SwitchBot rejected the official upload.'};
+        return {kind:'pending',label:'Official upload submitted. Waiting for SwitchBot to report an image change (up to five minutes).'};
+      }
+      return {kind:'accepted',label:'Cloud request accepted. Check the frame screen.'};
+    }
     if(op){
       // Bluetooth/non-library replies lack a server fingerprint. Only the exact
       // request's verified reply can complete them, never generic old HA state.
@@ -364,6 +378,10 @@ class FrameUploadCard extends HTMLElement {
     this.shadowRoot.querySelector('.send-check').hidden=!complete;
     this.shadowRoot.querySelector('.progress-sr').textContent=model.label||'';
     this.shadowRoot.querySelector('.send-error').textContent=model.kind==='error'?model.error:'';
+    let note=this.shadowRoot.querySelector('.send-note');
+    if(!note){note=document.createElement('p');note.className='send-note';note.setAttribute('role','status');this.shadowRoot.querySelector('.send-error').after(note);}
+    note.textContent=['pending','accepted'].includes(model.kind)?model.label||'':'';
+    note.hidden=!note.textContent;
   }
   async sourceFingerprint(encoded){
     const bytes=Uint8Array.from(atob(encoded),c=>c.charCodeAt(0));
@@ -453,6 +471,7 @@ class FrameUploadCard extends HTMLElement {
       operation.phase='submitting';this.updateStatus();
       const response=await this._hass.callApi('POST','switchbot_frame_control/upload',{image:data,layout,override_baby:override,frame_id:destination.id,...(replaceIndex!==null?{replace_index:replaceIndex}:{})});
       operation.serverBound=!!response.delivery?.operation_id;operation.verified=response.local_storage_verified===true;
+      if((response.accepted||response.pending)&&response.cloud_upload&&!response.delivery)operation.cloudDelivery=response.cloud_delivery||{stage:'selection_accepted_unverified'};
       if(operation.serverBound&&response.delivery.operation_id!==operation.fingerprint){operation.verified=false;throw new Error('Controller operation identity did not match this picture. Inspect delivery before retrying.');}
       if(response.delivery&&['delivery_error','delivery_exhausted'].includes(response.delivery.stage))operation.error=response.delivery.error||'Delivery stopped; inspect the existing operation.';
       else if(!operation.verified&&!response.pending&&!response.accepted)operation.error='Delivery was not confirmed. Inspect the controller before sending again.';
@@ -513,7 +532,7 @@ class FrameUploadCard extends HTMLElement {
     // The server encoder accepts landscape and rotates it into native panel order.
     // Counter-rotate portrait here, leaving its final native pixels upright.
     let transport=canvas;
-    if(portrait&&!previewOnly){
+    if(portrait&&!previewOnly&&!frame?.official_wifi){
       transport=document.createElement('canvas');transport.width=wide;transport.height=tall;
       const out=transport.getContext('2d');out.translate(0,tall);out.rotate(-Math.PI/2);out.drawImage(canvas,0,0);
     }

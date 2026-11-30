@@ -35,6 +35,9 @@ def stucki(image, indexed=False):
     return result if indexed else result.convert('RGB')
 
 def panel_bytes(content):
+    # Shared 1600 x 1200 encoder. The 7.1-inch Frame 2 scanline layout
+    # is experimental until physically verified; JPEG dimensions alone do not
+    # establish controller ordering. Keep the verified 13.3 encoder unchanged.
     with Image.open(io.BytesIO(content)) as source:
         image=ImageOps.fit(ImageOps.exif_transpose(source).convert('RGB'),(1600,1200))
         image=image.rotate(270,expand=True)
@@ -66,14 +69,14 @@ def cloud_assets(content,model,size=None):
     changeBinData13 and changeBinData31 routines respectively.
     """
     size=size or ('7.3' if model=='frame1' else '13.3')
-    dimensions={'7.3':(800,480),'13.3':(1600,1200),'31.5':(2560,1440)}
-    if size not in dimensions or (model=='frame2' and size!='13.3'):raise ValueError('Unsupported frame panel profile')
+    dimensions={'7.1':(1600,1200),'7.3':(800,480),'13.3':(1600,1200),'31.5':(2560,1440)}
+    if size not in dimensions or (model=='frame2' and size not in ('7.1','13.3')) or (model=='frame1' and size=='7.1'):raise ValueError('Unsupported frame panel profile')
     with Image.open(io.BytesIO(content)) as source:
         image=ImageOps.fit(ImageOps.exif_transpose(source).convert('RGB'),dimensions[size])
         out=io.BytesIO();image.save(out,'JPEG',quality=92);main=out.getvalue()
         thumb=image.copy();thumb.thumbnail((240,240));out=io.BytesIO();thumb.save(out,'JPEG',quality=80)
         thumbnail=out.getvalue()
-    if size=='13.3':native=panel_bytes(main)
+    if size in ('7.1','13.3'):native=panel_bytes(main)
     else:
         if size=='7.3':image=image.rotate(270,expand=True)
         palette=Image.new('P',(1,1));colours=[(0,0,0),(255,255,255),(255,255,0),(255,0,0),(0,0,255),(0,255,0)]
