@@ -25,7 +25,7 @@ def normalise(raw):
     return prepare_source(raw,2560)
 
 def prepare_transport(raw,layout,size):
-    dimensions={'7.3':(800,480),'13.3':(1600,1200),'31.5':(2560,1440)}
+    dimensions={'7.1':(1600,1200),'7.3':(800,480),'13.3':(1600,1200),'31.5':(2560,1440)}
     wide,tall=dimensions[size]
     with Image.open(io.BytesIO(raw)) as source:
         source=ImageOps.exif_transpose(source).convert('RGB')
