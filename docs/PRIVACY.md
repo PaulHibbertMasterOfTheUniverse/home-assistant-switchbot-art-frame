@@ -4,7 +4,7 @@
 
 Setup signs into SwitchBot and reads the account's frame list and the selected frame's communication key. It does not upload a picture or modify the frame during setup. If you decline retained cloud login, the finished entry keeps the frame identity/key and discards the cloud account credentials and token.
 
-For the supported 13.3-inch Frame 2, photo preparation and transfer then run in Home Assistant and over Bluetooth. The card's Bluetooth-only policy does not silently fall back to the cloud. Existing normal pictures and a retained notification picture can be selected locally.
+For the supported 13.3-inch and 7.1-inch Frame 2, photo preparation and transfer then run in Home Assistant and over Bluetooth. The card's Bluetooth-only policy does not silently fall back to the cloud. Existing normal pictures and a retained notification picture can be selected locally.
 
 ## Wi-Fi and hybrid
 

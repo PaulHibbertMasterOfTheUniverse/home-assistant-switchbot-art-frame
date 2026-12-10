@@ -32,7 +32,8 @@ FRAME_SCHEMA=vol.Schema({
     vol.Optional('id'):cv.slug,vol.Optional('name'):cv.string,
     vol.Optional('model',default='frame2'):vol.In(['frame1','frame2']),
     vol.Optional('connection_mode'):vol.In(['local','hybrid','wifi']),
-    vol.Optional('panel_size'):vol.In(['7.3','13.3','31.5']),
+    vol.Optional('panel_size'):vol.In(['7.1','7.3','13.3','31.5']),
+    vol.Optional('panel_layout',default='split'):vol.In(['split','linear']),
     vol.Optional('credentials_file'):cv.string,vol.Required('device_id'):cv.string,
     vol.Optional('local_key_file',default='frame_local_private.json'):cv.string,
     vol.Optional('baby_image_file',default='frame_baby_asleep.jpg'):cv.string,
@@ -55,7 +56,9 @@ def frame_configs(settings):
         item.setdefault('local_key_file','frame_local_private.json')
         item.setdefault('baby_image_file','frame_baby_asleep.jpg')
         size=item.get('panel_size','7.3' if item.get('model')=='frame1' else '13.3')
-        if item.get('model','frame2')=='frame2' and size!='13.3':raise FrameError('Only the 13.3-inch Frame 2 profile is validated')
+        if item.get('model','frame2')=='frame2' and size not in ('13.3','7.1'):raise FrameError('Only the 13.3-inch and 7.1-inch Frame 2 profiles are supported')
+        if item.get('model')=='frame1' and size=='7.1':raise FrameError('The original frame has no 7.1-inch size')
+        item.setdefault('panel_layout','split')
         item['panel_size']=size
         device=item['device_id'].replace(':','').upper()
         if item['id'] in ids or device in devices or item['status_entity'] in entities or item['local_key_file'] in key_files:
@@ -81,8 +84,8 @@ class FrameRegistry:
                  'notification_configured':bool(m.config.get('waterfall_entity')),'waterfall_entity':m.config.get('waterfall_entity'),
                  'local_ready':bool(m.local_key),'model':m.config.get('model','frame2'),
                  'panel_size':m.config.get('panel_size','7.3' if m.config.get('model')=='frame1' else '13.3'),
-                 'width':{'7.3':800,'13.3':1600,'31.5':2560}[m.config.get('panel_size','7.3' if m.config.get('model')=='frame1' else '13.3')],
-                 'height':{'7.3':480,'13.3':1200,'31.5':1440}[m.config.get('panel_size','7.3' if m.config.get('model')=='frame1' else '13.3')],
+                 'width':{'7.1':1600,'7.3':800,'13.3':1600,'31.5':2560}[m.config.get('panel_size','7.3' if m.config.get('model')=='frame1' else '13.3')],
+                 'height':{'7.1':1200,'7.3':480,'13.3':1200,'31.5':1440}[m.config.get('panel_size','7.3' if m.config.get('model')=='frame1' else '13.3')],
                  'layout':getattr(m,'data',{}).get('layout',{'orientation':'landscape','flipped':False}),
                  'layout_revision':getattr(m,'data',{}).get('layout_revision',0),
                  'wifi_available':bool(m.config.get('credentials_file'))} for m in self.managers.values()]
@@ -332,7 +335,7 @@ class Manager:
                 error.replacement=await self.oldest_stored(state)
                 raise error
         from .native_image import cloud_assets
-        assets=await self.hass.async_add_executor_job(cloud_assets,content,self.config.get('model','frame2'),self.config.get('panel_size'))
+        assets=await self.hass.async_add_executor_job(cloud_assets,content,self.config.get('model','frame2'),self.config.get('panel_size'),self.config.get('panel_layout','split'))
         names=await self.client.upload_assets(assets)
         # Asset PUTs do not consume album slots. Recheck both capacities after
         # they finish and immediately before an irreversible registration.
@@ -536,7 +539,7 @@ class Manager:
                         if len(missing)!=1:raise FrameError('Baby image tracking needs review before restoring images')
                         if self.config.get('model')=='frame1':raise FrameError('Original-frame notification image is missing; provision it through Wi-Fi mode')
                         source=await self.read_local_baby()
-                        data=await self.hass.async_add_executor_job(panel_bytes,source)
+                        data=await self.hass.async_add_executor_job(panel_bytes,source,self.config.get('panel_layout','split'))
                         await self.wait_native_idle(frame)
                         for index in missing:await asyncio.wait_for(frame.upload_native(index,data),180)
                         indices=set(await frame.indices())
@@ -661,7 +664,7 @@ class Manager:
                 if index in await frame.indices():return
         if content is not None:
             self.publish('transferring')
-            data=await self.hass.async_add_executor_job(panel_bytes,content)
+            data=await self.hass.async_add_executor_job(panel_bytes,content,self.config.get('panel_layout','split'))
             done=0;packet_size=0;stage='connect'
             def progress(sent,total,size):
                 nonlocal done,packet_size
@@ -820,7 +823,7 @@ class PrepareView(HomeAssistantView):
                 if size>MAX_SOURCE_FILE:return web.json_response({'error':'Choose an original picture smaller than 64 MB'},status=413)
                 chunks.append(chunk)
             if not size:raise FrameError('Choose a picture first')
-            bound={'7.3':800,'13.3':1600,'31.5':2560}[manager.config.get('panel_size','7.3' if manager.config.get('model')=='frame1' else '13.3')]
+            bound={'7.1':1600,'7.3':800,'13.3':1600,'31.5':2560}[manager.config.get('panel_size','7.3' if manager.config.get('model')=='frame1' else '13.3')]
             async with self.processing:
                 content=await manager.hass.async_add_executor_job(prepare_source,b''.join(chunks),bound)
             return web.json_response({'image':base64.b64encode(content).decode(),'bound':bound})
@@ -1007,6 +1010,7 @@ async def async_setup_entry(hass,entry):
         if field in entry.options:
             if entry.options[field]:settings[field]=entry.options[field]
             else:settings.pop(field,None)
+    if entry.options.get('panel_layout') in ('split','linear'):settings['panel_layout']=entry.options['panel_layout']
     settings.update(_entry_id=entry.entry_id,_entry_seed=entry.data['seed'],_entry_local=entry.data.get('local'))
     settings['_generation']={k:entry.options.get(k,'') for k in ('cloudflare_account_id','cloudflare_api_token')}
     settings=frame_configs({'frames':[settings]})[0]

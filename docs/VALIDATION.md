@@ -19,7 +19,7 @@ The publication tree was built by an allowlist from source and synthetic tests. 
 ## Remaining beta limits
 
 - The new guided setup has not yet been installed in a second household.
-- Frame2 sizes other than13.3-inch are disabled.
+- The 31.5-inch Frame 2 is disabled.
 - Original-frame new-image transfer is not local Bluetooth.
 - Social-only and additional verification-code account flows are not implemented.
 - Retained account login is required for automatic cloud reconnect; purely local entries need re-adding after a key-changing reset.
@@ -29,6 +29,10 @@ The publication tree was built by an allowlist from source and synthetic tests. 
 
 The first public release is a beta, with these limits stated rather than presented as universal compatibility.
 
+
+## 7.1-inch Frame 2 (contributed)
+
+The 7.1-inch AI Art Frame 2 has the same 1600x1200 resolution as the 13.3-inch, so it reuses the 13.3-inch pipeline and its 960,000-byte buffer. It was physically tested on one 7.1-inch Frame 2 over local Bluetooth (Home Assistant OS 2026.12.1, local Intel Bluetooth adapter), on the factory firmware and again after updating to firmware 2.2. With the default `split` panel layout the pictures appeared complete and correctly oriented on the physical screen. The `linear` panel layout is an untested fallback, selectable under the integration's Configure options in case another 7.1-inch panel revision is wired differently.
 
 ## 0.7.0-beta.1 gallery and bin reminder
 

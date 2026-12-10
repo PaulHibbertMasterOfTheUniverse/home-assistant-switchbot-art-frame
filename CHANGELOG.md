@@ -1,3 +1,8 @@
+# Unreleased
+
+- Add the 7.1-inch AI Art Frame 2 as a selectable Frame 2 size. It has the same 1600x1200 resolution and 960,000-byte buffer as the 13.3-inch and uses the same verified `split` panel layout by default.
+- Add a `panel_layout` option (Configure): `split` (default) or `linear` (plain scanlines), as a fallback if a picture on a 7.1-inch frame ever comes out scrambled.
+
 # 0.7.2-beta.1 — 20 November 2026
 
 - Optional original 31.5-inch Wi-Fi library sends now save the source and return pending before image preparation, registration and delivery waits. A bounded background worker resumes after restart and retries the same registration without creating another album entry.
