@@ -89,3 +89,7 @@ Version 0.7.2-beta.1 adds opt-in upload-first/background cleanup for original 31
 ### Delivery feedback
 
 The dashboard shows an animated send bar until the current picture is confirmed stored and selected, then a green check. It shows text for errors; historical generic failures are kept under collapsed Previous operation diagnostics. Reload the dashboard after upgrading to load the new card. See [upload-first library](docs/LIBRARY.md) for optional background Wi-Fi sends and restart-safe retry limits. The private gallery supports download and recoverable delete/undo.
+
+### Bin reminder holiday fix (0.7.3-beta.1)
+
+Bin reminders now follow actual collection dates on any weekday and refresh regularly, with warnings for unverifiable schedules. Users of the optional companion must also replace its manually installed folder from the release ZIP; updating only the main HACS integration is insufficient. See [bin reminder upgrade instructions](docs/BIN-REMINDER.md#schedule-health-and-upgrades).
