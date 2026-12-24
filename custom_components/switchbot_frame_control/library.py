@@ -23,6 +23,9 @@ class Library:
                 or self.m.connection_mode() != 'wifi'):
             raise FrameError('Upload-first library mode supports original 31.5-inch frames in Wi-Fi mode')
 
+    def layout(self):
+        return dict(self.m.data.get('layout', {'orientation': 'landscape', 'flipped': False}))
+
     def enabled(self):
         return bool(self.m.data.get('library_mode'))
 
@@ -113,7 +116,7 @@ class Library:
         metadata['identity'] = self.identity(item)
         async with self.gallery.lock:
             image_id = await self.m.hass.async_add_executor_job(self.gallery.import_transport,
-                raw, self.m.frame_id, dict(self.m.data['layout']), self.m.config['panel_size'],
+                raw, self.m.frame_id, self.layout(), self.m.config['panel_size'],
                 metadata, known_layout)
             await self.m.hass.async_add_executor_job(self.gallery.verify_transport, image_id)
         return image_id
@@ -170,7 +173,8 @@ class Library:
             self.m.data['library_retained_indices'] = sorted(set(retain_indices))
             if recover_index is not None:
                 await self.adopt(recover_index)
-        elif self.m.data.get('library_transaction', {}).get('stage') not in (None, 'complete'):
+        elif (self.m.data.get('library_submission') or self.cleanup_pending()
+              or self.m.data.get('library_transaction', {}).get('stage') not in (None, 'complete')):
             raise FrameError('Resolve the durable library transaction before disabling the pilot')
         self.m.data['library_mode'] = bool(enabled)
         await self.m.save_verified()
@@ -192,16 +196,122 @@ class Library:
             'sha256': hashlib.sha256(raw).hexdigest(), 'previous': None,
             'new_gallery_id': gallery_id, 'new_index': index, 'new_identity': self.identity(items[index]),
             'stage': 'complete' if index in stored and selected == index else 'awaiting_delivery',
-            'adopted': True, 'release_requests': 0, 'delete_requests': 0, 'sync_requests': 0,
+            'layout': self.layout(), 'adopted': True, 'release_requests': 0, 'delete_requests': 0, 'sync_requests': 0,
             'other_cloud': {str(i): self.identity(row) for i, row in items.items() if i != index},
         }
         if index in stored and selected == index:
             self.m.data.setdefault('library_reconciled_status',{})[str(index)]=self.identity(items[index])
         await self.m.save_verified()
 
-    async def resume_delivery(self):
-        """Explicit recovery of one adopted/registered image; never registers."""
+    def source_eligible(self, source, raw):
+        """Only a saved, demonstrably pre-registration request may start again."""
+        data = self.m.data
+        if (not self.enabled() or source.get('stage') not in ('delivery_error', 'delivery_exhausted')
+                or data.get('pending_cloud_registration') or data.get('pending_replacement')
+                or source.get('registration_receipt')
+                or source.get('new_index') is not None or source.get('new_identity')
+                or source.get('delivery', {}).get('registration_attempts', 0) != 0
+                or source.get('delivery_retry_history') or self.restoration_active()):
+            return False
+        try:
+            self.supported()
+            if not source.get('sha256') or not source.get('layout') or source['layout'] != self.layout():
+                return False
+        except (FrameError, KeyError, ValueError, TypeError):
+            return False
+        if raw:
+            return bool(source.get('source_b64')
+                        and data.get('library_transaction', {}).get('stage') in (None, 'complete'))
+        return bool(not data.get('library_submission') and source.get('new_gallery_id')
+                    and source.get('request_sha256') and source.get('delivery', {}).get('phase') == 'ready'
+                    and source['sha256'] not in data.get('cloud_art_uploads', {}))
+
+    def source_bytes(self, source):
+        try:
+            content = base64.b64decode(source['source_b64'], validate=True)
+        except (KeyError, TypeError, ValueError):
+            raise FrameError('Saved picture is unreadable. No picture was sent.') from None
+        if (not 0 < len(content) <= 8*1024*1024 or hashlib.sha256(content).hexdigest() != source.get('sha256')
+                or source.get('layout') != self.layout()):
+            raise FrameError('Saved picture or layout changed. No picture was sent.')
+        return content
+
+    async def resume_source(self, source, raw):
+        if not self.source_eligible(source, raw):
+            raise FrameError('Saved picture or frame state changed. No new upload was started.')
+        if raw:
+            self.source_bytes(source)
+        else:
+            content = await self.verify(source['new_gallery_id'])
+            if hashlib.sha256(content).hexdigest() != source['sha256']:
+                raise FrameError('Saved gallery picture changed. No picture was sent.')
+        before = copy.deepcopy(self.m.data)
+        now = time.time()
+        history = source.get('preparation_history', []) + [{
+            'retried_at': now, 'stage': source['stage'], 'error': source.get('error'),
+            'failures': source.get('read_failures', 0)}]
+        source.update(stage='prepared', error=None, preparation_history=history[-8:], read_failures=0)
+        if raw:
+            source.update(created_at=now, phase='source_saved')
+        else:
+            source['delivery'] = dict(phase='ready', started_at=now, deadline=now+self.delivery_timeout,
+                                      registration_attempts=0, download_attempts=0, selection_attempts=0, polls=0)
+        try:
+            await self.m.save_verified()
+        except BaseException:
+            self.m.data.clear()
+            self.m.data.update(before)
+            raise
+        self.m.last_action = 'Retrying the saved picture'
+        self.m.publish('delivery_pending')
+        self.queue_delivery()
+        return self.delivery_response()
+
+    async def resume_delivery(self, expected_operation_id=None):
+        """Retry the exact saved operation without replaying an uncertain registration."""
         transaction = self.m.data.get('library_transaction', {})
+        if expected_operation_id is not None:
+            op = self.describe(self.current_operation())
+            if op['operation_id'] != expected_operation_id or op['stage'] not in ('delivery_error', 'delivery_exhausted'):
+                raise FrameError('This upload changed. Refresh the dashboard before retrying.')
+        submission = self.m.data.get('library_submission')
+        if submission:
+            if submission.get('stage') not in ('delivery_error','delivery_exhausted'):
+                raise FrameError('A picture is already being prepared')
+            return await self.resume_source(submission, True)
+        if transaction.get('new_index') is None and transaction.get('stage') in ('delivery_error','delivery_exhausted'):
+            return await self.resume_source(transaction, False)
+        if self.enabled() and transaction.get('stage') in ('delivery_error', 'delivery_exhausted'):
+            self.supported()
+            if not transaction.get('layout') or transaction['layout'] != self.layout():
+                raise FrameError('Saved orientation cannot be verified. No picture was sent.')
+            # Only an explicit recovery request renews the bounded delivery budget.
+            # Reuse the identity-bound registration; never create another album row.
+            index = transaction.get('new_index')
+            source = await self.verify(transaction['new_gallery_id'])
+            if hashlib.sha256(source).hexdigest() != transaction.get('sha256'):
+                raise FrameError('Saved source changed; delivery retry refused')
+            selected, stored, items = await asyncio.wait_for(self.snapshot(), self.snapshot_timeout)
+            if (type(index) is not int or index not in items
+                    or self.identity(items[index]) != transaction.get('new_identity')
+                    or self.restoration_active() or self.m.data.get('pending_cloud_registration')
+                    or self.m.data.get('pending_replacement')
+                    or self.m.data.get('library_submission')
+                    or set(self.unsettled(items)) - {index}):
+                raise FrameError('Delivery target changed or another operation is active; retry refused')
+            if selected == index and index in stored:
+                await self.confirm_delivery(index, (selected, stored, items))
+                return self.delivery_response()
+            now = time.time()
+            history = copy.deepcopy(transaction.get('delivery_retry_history', []))
+            history.append({'stage': transaction['stage'], 'error': transaction.get('error'),
+                            'delivery': copy.deepcopy(transaction.get('delivery', {})), 'retried_at': now})
+            await self.stage('awaiting_delivery', error=None, delivery_retry_history=history[-8:],
+                delivery={'phase': 'ready', 'started_at': now, 'deadline': now+self.delivery_timeout,
+                          'download_attempts': 0, 'selection_attempts': 0, 'polls': 0,
+                          'registration_attempts': transaction.get('delivery', {}).get('registration_attempts', 1)})
+            self.queue_delivery()
+            return self.delivery_response()
         if not self.enabled() or transaction.get('stage') not in ('registered', 'awaiting_delivery', 'prepared', 'registering'):
             raise FrameError('No existing image awaits delivery recovery')
         await self.verify(transaction['new_gallery_id'])
@@ -217,8 +327,8 @@ class Library:
             self.m.data.clear(); self.m.data.update(before)
             raise
 
-    async def begin(self, content):
-        selected, stored, items = await asyncio.wait_for(self.snapshot(), self.command_timeout)
+    async def begin(self, content, observed=None):
+        selected, stored, items = observed if observed is not None else await asyncio.wait_for(self.snapshot(), self.snapshot_timeout)
         if self.restoration_active() or self.m.data.get('pending_replacement'):
             raise FrameError('Notification/restoration or uncertain transfer is active; nothing was removed')
         digest = hashlib.sha256(content).hexdigest()
@@ -258,8 +368,10 @@ class Library:
                        'delete_requests': 0, 'sync_requests': 0,
                        'other_cloud': {str(i): self.identity(row) for i, row in items.items()
                                        if not previous or i != previous['index']}}
+        transaction['layout'] = self.layout()
         self.m.data['library_transaction'] = transaction
-        await self.m.save_verified()
+        if observed is None:
+            await self.m.save_verified()
         return transaction
 
     async def deliver(self, content):
@@ -278,10 +390,21 @@ class Library:
         submission = self.m.data.get('library_submission')
         if submission:
             return {'stage': submission['stage'], 'error': submission.get('error'),
+                    'retryable_source': self.source_eligible(submission, True),
+                    'preparation_diagnostics': submission.get('preparation_diagnostics'),
                     'operation_id': submission['sha256'],
                     'delivery': {'phase': submission.get('phase', 'source_saved'), 'download_attempts': 0,
-                                 'selection_attempts': 0}}
-        return self.m.data.get('library_transaction', {})
+                                 'selection_attempts': 0, 'snapshot_failures': submission.get('read_failures', 0)}}
+        t = self.m.data.get('library_transaction', {})
+        if t.get('stage') in ('delivery_error','delivery_exhausted') and t.get('new_index') is None:
+            eligible = self.source_eligible(t, False)
+            return dict(t, retryable_source=eligible, requires_reconciliation=not eligible)
+        if t.get('stage') in ('delivery_error', 'delivery_exhausted'):
+            return dict(t, requires_reconciliation=bool(
+                not t.get('new_identity') or self.m.data.get('pending_cloud_registration')
+                or self.m.data.get('pending_replacement') or not t.get('layout')
+                or t.get('layout') != self.layout()))
+        return t
 
     async def submit(self, raw):
         """Normal HTTP path: durable exact bytes, no image work or vendor I/O.
@@ -303,7 +426,11 @@ class Library:
         if submission:
             if submission['sha256'] != digest:
                 raise FrameError('A different source is pending; no new registration attempted')
+            if submission['stage'] in ('delivery_error', 'delivery_exhausted'):
+                return await self.resume_delivery(digest)
         elif digest in (t.get('request_sha256'), t.get('sha256')):
+            if t.get('stage') in ('delivery_error', 'delivery_exhausted'):
+                return await self.resume_delivery(self.describe(t)['operation_id'])
             # The worker, not this HTTP call, validates fresh identity/status.
             if t.get('stage') == 'complete':
                 await self.stage('awaiting_delivery')
@@ -315,7 +442,7 @@ class Library:
             before = copy.deepcopy(self.m.data)
             self.m.data['library_submission'] = {'stage': 'prepared', 'sha256': digest,
                 'source_b64': base64.b64encode(raw).decode('ascii'),
-                'created_at': time.time(), 'layout': copy.deepcopy(self.m.data['layout'])}
+                'created_at': time.time(), 'layout': self.layout()}
             try:
                 await self.m.save_verified()
             except BaseException:
@@ -330,7 +457,7 @@ class Library:
     async def confirm_delivery(self, index, observed=None):
         """Single fresh confirmation, never a second long polling window."""
         transaction = self.m.data['library_transaction']
-        selected, stored, items = observed if observed is not None else await asyncio.wait_for(self.snapshot(), self.command_timeout)
+        selected, stored, items = observed if observed is not None else await asyncio.wait_for(self.snapshot(), self.snapshot_timeout)
         if index not in items or self.identity(items[index]) != transaction['new_identity']:
             raise FrameError('New slot was reused; cleanup suspended')
         if selected == index and index in stored:
@@ -356,6 +483,8 @@ class Library:
     storage_polls = 40
     selection_polls = 20
     command_timeout = 20
+    # A status observation combines two separate network reads. It is not a device command.
+    snapshot_timeout = 65
     registration_timeout = 180
     delivery_timeout = 600
 
@@ -418,38 +547,114 @@ class Library:
         self.m.tasks.add(self.m.library_delivery_task)
         self.m.library_delivery_task.add_done_callback(self.m.tasks.discard)
 
+    async def bind_registration(self, t, returned_index=None):
+        """Observe a known registration after a slow catalogue update or restart. Never register here."""
+        d = t['delivery']
+        receipt = t.get('registration_receipt')
+        index = receipt.get('index') if receipt else returned_index
+        if (type(index) is not int or not 1 <= index <= 255 or d.get('registration_attempts') != 1
+                or self.m.data.get('pending_cloud_registration')
+                or self.m.data.get('cloud_art_uploads', {}).get(t['sha256']) != index
+                or (receipt and (receipt.get('sha256') != t['sha256'] or not receipt.get('filename')))
+                or (returned_index is not None and returned_index != index)):
+            await self.stop_delivery('delivery_error', 'Registration outcome requires explicit reconciliation')
+            return None
+        remaining = d['deadline'] - time.time()
+        if remaining <= 0:
+            await self.stop_delivery('delivery_exhausted', 'Album confirmation timed out. Check the existing registration.')
+            return None
+        try:
+            rows = await asyncio.wait_for(self.m.client.catalogue(), min(self.snapshot_timeout, remaining))
+        except Exception:
+            rows = []
+        matches = [item for item in rows if item.get('imageIndex') == index]
+        if not matches and receipt and d.get('catalogue_waits', 0) < 5:
+            await self.progress('registering', catalogue_waits=d.get('catalogue_waits', 0)+1)
+            return 3
+        if (len(matches) != 1 or (receipt and
+                urlparse(matches[0].get('mainImageUrl', '')).path.rsplit('/', 1)[-1] != receipt['filename'])):
+            await self.stop_delivery('delivery_error', 'Cannot verify the registered album entry. Check it before retrying.')
+            return None
+        await self.stage('awaiting_delivery', new_index=index, new_identity=self.identity(matches[0]))
+        return 0
+
     async def delivery_step(self):
         """One serialized bounded step. Only this worker registers/downloads/selects."""
+        if not self.enabled():
+            return None
+        self.supported()
+        fresh = None
         submission = self.m.data.get('library_submission')
         if submission:
             if submission['stage'] != 'prepared':
                 return None
+            phase = 'checking_saved_picture'
             try:
                 if time.time() >= submission['created_at'] + self.delivery_timeout:
                     await self.stop_delivery('delivery_exhausted', 'Preparation deadline exhausted; source retained')
                     return None
-                if submission['layout'] != self.m.data['layout']:
-                    raise FrameError('Saved layout changed during preparation')
-                raw = base64.b64decode(submission['source_b64'], validate=True)
-                if hashlib.sha256(raw).hexdigest() != submission['sha256']:
-                    raise FrameError('Saved exact source changed')
+                raw = self.source_bytes(submission)
                 submission.update(phase='preparing_source', updated_at=time.time())
+                phase = 'saving_state'
                 await self.m.save_verified()
                 self.m.last_action = 'Preparing durable source; cloud registration not yet started'
                 self.m.publish('delivery_pending')
                 remaining = submission['created_at']+self.delivery_timeout-time.time()
+                phase = 'converting_picture'
                 content = await asyncio.wait_for(self.m.prepare_library_source(raw), min(self.registration_timeout, max(.01, remaining)))
-                await self.begin(content)
+                phase = 'reading_frame'
+                remaining = submission['created_at'] + self.delivery_timeout - time.time()
+                fresh = await asyncio.wait_for(self.snapshot(), min(self.snapshot_timeout, max(.01, remaining)))
+                observed_at = time.time()
+                phase = 'checking_album'
+                # The prepared archive and removal of the old submission must
+                # reach durable storage in a single write. No registration yet.
+                before = copy.deepcopy(self.m.data)
+                await self.begin(content, observed=fresh)
             except asyncio.CancelledError:
                 raise
-            except Exception:
-                await self.stop_delivery('delivery_error', 'Source preparation or readiness verification failed; source retained')
+            except Exception as error:
+                details = {'exception_type': type(error).__name__, 'phase': phase, 'at': time.time()}
+                submission['preparation_diagnostics'] = (submission.get('preparation_diagnostics', []) + [details])[-8:]
+                transient = isinstance(error, (TimeoutError, ConnectionError, OSError)) or (
+                    isinstance(error, FrameError) and str(error) in {
+                        'SwitchBot request timed out; outcome may be pending',
+                        'SwitchBot HTTP 502', 'SwitchBot HTTP 503', 'SwitchBot HTTP 504'})
+                if phase == 'reading_frame' and transient:
+                    failures = submission.get('read_failures', 0) + 1
+                    submission.update(read_failures=failures, phase='retrying_frame_read')
+                    if failures < 3 and time.time()+3*failures < submission['created_at']+self.delivery_timeout:
+                        await self.m.save_verified()
+                        self.m.last_action = 'Retrying frame status before sending'
+                        self.m.publish('delivery_pending')
+                        return 3*failures
+                reasons = {'checking_saved_picture': 'Saved picture or orientation could not be verified',
+                           'saving_state': 'Home Assistant could not verify the saved upload',
+                           'converting_picture': 'Home Assistant could not convert the picture',
+                           'reading_frame': 'Could not verify the frame and album status',
+                           'checking_album': 'Could not verify album capacity or the gallery backup'}
+                reason = reasons[phase]
+                if phase == 'reading_frame' and transient:
+                    reason = 'Frame status unavailable after ' + str(failures) + ' checks'
+                if phase == 'checking_album' and isinstance(error, FrameError):
+                    for prefix, label in (
+                        ('No spare capacity', 'The frame or its SwitchBot album is full'),
+                        ('Cloud status is unsettled', 'SwitchBot still has a pending album entry'),
+                        ('Notification/restoration', 'A notification is being restored'),
+                        ('Private HA gallery', 'Home Assistant gallery unavailable'),
+                        ('Selected artwork has no cloud original', 'The current photo has no matching album entry')):
+                        if str(error).startswith(prefix):
+                            reason = label
+                await self.stop_delivery('delivery_error', reason + ' (' + details['exception_type'] + '). Picture saved.')
                 return None
-            before = copy.deepcopy(self.m.data)
-            self.m.data['library_transaction']['request_sha256'] = submission['sha256']
-            if self.m.data['library_transaction']['stage'] == 'complete':
-                self.m.data['library_transaction']['stage'] = 'awaiting_delivery'
-            self.m.data['library_transaction'].setdefault('delivery', {
+            prepared = self.m.data['library_transaction']
+            prepared['request_sha256'] = submission['sha256']
+            prepared['preparation_diagnostics'] = submission.get('preparation_diagnostics', [])
+            prepared['preparation_history'] = submission.get('preparation_history', [])
+            if prepared['stage'] == 'complete':
+                prepared['stage'] = 'awaiting_delivery'
+                prepared.pop('delivery', None)
+            prepared.setdefault('delivery', {
                 'phase': 'ready', 'started_at': submission['created_at'],
                 'deadline': submission['created_at']+self.delivery_timeout,
                 'download_attempts': 0, 'selection_attempts': 0, 'polls': 0})
@@ -459,7 +664,12 @@ class Library:
             except BaseException:
                 self.m.data.clear(); self.m.data.update(before)
                 raise
-            return 0
+            # Only carry evidence within this same locked worker step. A restart
+            # or slow gallery write always forces a fresh check before registration.
+            if prepared.get('new_index') is not None:
+                return 0
+            if not 0 <= time.time()-observed_at <= 3:
+                fresh = None
         t = self.m.data.get('library_transaction', {})
         if not self.enabled() or t.get('stage') not in self.delivery_stages:
             return None
@@ -472,9 +682,16 @@ class Library:
             await self.progress('ready', started_at=now, deadline=now+self.delivery_timeout,
                                 download_attempts=0, selection_attempts=0, polls=0)
             d = self.m.data['library_transaction']['delivery']
+        if t.get('layout') is not None and t['layout'] != self.layout():
+            await self.stop_delivery('delivery_error', 'Saved frame orientation changed. No further commands sent.')
+            return None
+        if t['stage'] == 'registering' and t.get('registration_receipt') and t.get('new_index') is None:
+            return await self.bind_registration(t)
         # Read-only fresh evidence always precedes retries, including lost replies.
         try:
-            selected, stored, items = await asyncio.wait_for(self.snapshot(), self.command_timeout)
+            selected, stored, items = fresh if fresh is not None else await asyncio.wait_for(
+                self.snapshot(), self.snapshot_timeout)
+            now = time.time()
         except Exception:
             failures = d.get('snapshot_failures', 0) + 1
             if failures >= 3 or now >= d['deadline']:
@@ -502,22 +719,26 @@ class Library:
             if hashlib.sha256(content).hexdigest() != t['sha256']:
                 await self.stop_delivery('delivery_error', 'Saved upload fingerprint changed')
                 return None
-            await self.progress('registering', registration_attempts=1)
-            await self.stage('registering')
+            await self.stage('registering', delivery=dict(d, phase='registering',
+                             registration_attempts=1, updated_at=time.time()))
+            self.m.publish('delivery_pending')
             try:
                 remaining = d['deadline']-time.time()
                 if remaining <= 0:
                     await self.stop_delivery('delivery_exhausted', 'Registration deadline exhausted; inspect before retry')
                     return None
                 index = await asyncio.wait_for(self.m.cloud_art(content), min(self.registration_timeout, remaining))
-                _, _, items = await asyncio.wait_for(self.snapshot(), self.command_timeout)
-                if index not in items:
-                    raise FrameError('Registration not visible')
-            except Exception:
-                await self.stop_delivery('delivery_error', 'Registration outcome requires explicit reconciliation')
+            except Exception as error:
+                if (t.get('before_album_request') and not self.m.data.get('pending_cloud_registration')
+                        and t['sha256'] not in self.m.data.get('cloud_art_uploads', {}) and not t.get('registration_receipt')):
+                    await self.stage('prepared', before_album_request=False, delivery=dict(d, phase='ready',
+                                     registration_attempts=0, updated_at=time.time()))
+                    await self.stop_delivery('delivery_error', 'Upload stopped before album registration ('
+                                             + type(error).__name__ + '). Picture saved.')
+                else:
+                    await self.stop_delivery('delivery_error', 'Registration outcome requires explicit reconciliation')
                 return None
-            await self.stage('awaiting_delivery', new_index=index, new_identity=self.identity(items[index]))
-            return 0
+            return await self.bind_registration(t, index)
         if index not in items or self.identity(items[index]) != t.get('new_identity'):
             await self.stop_delivery('delivery_error', 'Registered image identity changed; no commands sent')
             return None
@@ -582,6 +803,10 @@ class Library:
         """Supported diagnostics: no cloud URLs, credentials or artwork bytes."""
         return {**{k: transaction.get(k) for k in ('stage', 'new_index', 'new_gallery_id',
                     'release_requests', 'delete_requests', 'sync_requests', 'result', 'error', 'delivery')},
+                'retry_identity_supported': True,
+                'retryable_source': transaction.get('retryable_source', False),
+                'requires_reconciliation': transaction.get('requires_reconciliation', False),
+                'preparation_diagnostics': transaction.get('preparation_diagnostics', []),
                 'operation_id': transaction.get('operation_id') or transaction.get('request_sha256') or transaction.get('sha256'),
                 'previous_index': (transaction.get('previous') or {}).get('index'),
                 'previous_backed_up': bool((transaction.get('previous') or {}).get('gallery_id'))}

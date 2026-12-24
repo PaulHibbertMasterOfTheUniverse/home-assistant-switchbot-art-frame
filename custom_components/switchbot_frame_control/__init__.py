@@ -312,6 +312,12 @@ class Manager:
             index=self.check_index(ledger[digest]);await Replacement(self).complete(digest,index);return index
         if self.data.get('pending_cloud_registration'):
             raise FrameError('An earlier cloud registration has an uncertain result; reconcile it before adding another image')
+        # The worker can safely retry failures in these reads, conversion or asset
+        # uploads. Clear this marker before writing any registration intent.
+        transaction=self.data.get('library_transaction',{})
+        library_request=(self.data.get('library_mode') and transaction.get('stage')=='registering'
+                         and transaction.get('sha256')==digest)
+        if library_request:transaction['before_album_request']=True
         if not self.config.get('credentials_file'):raise FrameError('SwitchBot Wi-Fi/cloud credentials are not configured')
         if self.data.get('pending_replacement'):await Replacement(self).check_ready(digest)
         if self.config.get('model')=='frame1' and self.connection_mode()!='wifi':
@@ -337,6 +343,7 @@ class Manager:
         # Asset PUTs do not consume album slots. Recheck both capacities after
         # they finish and immediately before an irreversible registration.
         if self.data.get('pending_replacement'):await Replacement(self).check_ready(digest)
+        if library_request:transaction.pop('before_album_request',None)
         self.data['pending_cloud_registration']={'sha256':digest,'files':names}
         if self.data.get('pending_replacement') or self.data.get('library_mode'):await self.save_verified()
         else:await self.save()
@@ -359,7 +366,10 @@ class Manager:
                 else:raise error
             else:raise
         ledger[digest]=index;self.data.pop('pending_cloud_registration',None)
-        if self.data.get('library_mode'):await self.save_verified()
+        if self.data.get('library_mode'):
+            if library_request:
+                transaction['registration_receipt']={'index':index,'sha256':digest,'filename':names[0]}
+            await self.save_verified()
         else:await self.save()
         await Replacement(self).complete(digest,index)
         return index
@@ -724,12 +734,13 @@ class Manager:
         # The worker may own the lock during slow cloud registration. A retry
         # must not hide another multi-minute foreground wait behind that lock.
         if self.data.get('library_mode') and self.lock.locked():
-            if replace_index is not None or (expected_layout is not None and expected_layout!=self.data.get('layout')):
+            if replace_index is not None or (expected_layout is not None and expected_layout!=self.data.get('layout',{'orientation':'landscape','flipped':False})):
                 raise FrameError('Replacement or layout changed; inspect the pending operation')
             library=Library(self);submission=self.data.get('library_submission',{})
             transaction=self.data.get('library_transaction',{})
             digest=hashlib.sha256(raw).hexdigest()
-            if (digest in (submission.get('sha256'),transaction.get('request_sha256'),transaction.get('sha256'))
+            active=(submission.get('sha256'),) if submission else (transaction.get('request_sha256'),transaction.get('sha256'))
+            if (digest in active
                     and library.current_operation().get('stage') in library.delivery_stages):
                 return library.delivery_response()
             raise FrameError('Frame operation is active; inspect current delivery before sending another source')
@@ -941,14 +952,17 @@ async def async_setup(hass,config):
                 if call.service=='inspect_library':return await library.inspect()
                 if call.service=='backup_library':return await library.backup_all()
                 if call.service=='set_library_mode':return await library.set_enabled(call.data['enabled'],call.data.get('retain_indices',[]),call.data.get('recover_index'))
-                if call.service=='resume_library_delivery':return await library.resume_delivery()
+                if call.service=='resume_library_delivery':return await library.resume_delivery(call.data.get('expected_operation_id'))
                 library.queue_cleanup()
                 return {'cleanup_pending':library.cleanup_pending()}
         except (FrameError,ValueError,OSError,KeyError) as error:raise HomeAssistantError(str(error)) from None
         finally:manager.publish(error=manager.error)
-    for name in ('inspect_library','backup_library','retry_library_cleanup','resume_library_delivery'):
+    for name in ('inspect_library','backup_library','retry_library_cleanup'):
         hass.services.async_register(DOMAIN,name,library_action,
             schema=vol.Schema({vol.Required('frame_id'):cv.slug}),supports_response=SupportsResponse.OPTIONAL)
+    hass.services.async_register(DOMAIN,'resume_library_delivery',library_action,
+        schema=vol.Schema({vol.Required('frame_id'):cv.slug,
+            vol.Optional('expected_operation_id'):cv.string}),supports_response=SupportsResponse.OPTIONAL)
     hass.services.async_register(DOMAIN,'set_library_mode',library_action,
         schema=vol.Schema({vol.Required('frame_id'):cv.slug,vol.Required('enabled'):cv.boolean,
             vol.Optional('retain_indices',default=[]):vol.All(cv.ensure_list,[vol.All(vol.Coerce(int),vol.Range(min=1,max=255))]),
@@ -995,7 +1009,7 @@ async def async_setup(hass,config):
         from homeassistant.components.http import StaticPathConfig
         from homeassistant.components.frontend import add_extra_js_url
         await hass.http.async_register_static_paths([StaticPathConfig('/switchbot_frame_control/frame-upload-card.js',str(Path(__file__).parent/'frontend/frame-upload-card.js'),True)])
-        add_extra_js_url(hass,'/switchbot_frame_control/frame-upload-card.js?v=0.7.2-beta.1')
+        add_extra_js_url(hass,'/switchbot_frame_control/frame-upload-card.js?v=0.7.4-beta.1')
     return True
 
 

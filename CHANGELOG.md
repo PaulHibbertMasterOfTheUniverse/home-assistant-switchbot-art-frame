@@ -1,3 +1,10 @@
+# 0.7.4-beta.1 — 24 December 2026
+
+- Give frame-status checks up to 65 seconds instead of 20 in the optional upload-first library for the original 31.5-inch Wi-Fi frame. Allow up to three attempts for temporary readiness failures.
+- Add **Retry saved picture** for a verified saved source, a prepared picture awaiting its first registration, or an existing delivery whose album entry still matches. An uncertain registration is never repeated automatically.
+- Keep previous-picture cleanup separate and wait for reported storage and selection before removing an eligible previous picture. Frame 2 Bluetooth delivery is unchanged.
+- After updating, restart Home Assistant and refresh the dashboard to load the new card.
+
 # 0.7.3-beta.1 — 22 December 2026
 
 - Fix bin reminders missed when holiday changes move collection eve away from the configured weekday. Actual blue/black collection dates now control reminders on any weekday; the chosen weekday retains no-collection artwork.
