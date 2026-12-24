@@ -4,11 +4,13 @@ import ast
 import base64
 import binascii
 import copy
+import hashlib
 import json
+import sys
 import tempfile
 import types
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from test_library import Library, Manager, FrameError, jpeg, row, module, controller_namespace, controller_tree
 
@@ -53,6 +55,332 @@ class DeliveryTests(unittest.IsolatedAsyncioTestCase):
         return t
 
     def commands(self, name):return [e for e in self.m.client.events if e[0]==name]
+
+    async def submit(self, raw):
+        async with self.m.lock:
+            return await self.lib.submit(raw)
+
+    async def resume(self, operation_id):
+        async with self.m.lock:
+            return await self.lib.resume_delivery(expected_operation_id=operation_id)
+
+    def failed_submission(self):
+        """A saved submission from before the retry action supported raw pictures."""
+        raw = jpeg()
+        digest = hashlib.sha256(raw).hexdigest()
+        self.m.data['library_submission'] = {
+            'source_b64': base64.b64encode(raw).decode(), 'sha256': digest,
+            'stage': 'delivery_error', 'phase': 'preparing_source',
+            'created_at': self.clock.now - 2 * self.lib.delivery_timeout,
+            'layout': copy.deepcopy(self.m.data['layout']),
+            'error': 'Source preparation or readiness verification failed; source retained',
+        }
+        return digest
+
+    async def test_retry_saved_source_after_upgrade_with_prior_completed_delivery(self):
+        await self.send(jpeg((1, 2, 3)))
+        prior = copy.deepcopy(await self.finish())
+        operation = self.failed_submission()
+        public = self.lib.delivery_response()['delivery']
+        self.assertEqual(public['operation_id'], operation)
+        self.assertTrue(public['retryable_source'])
+        self.assertTrue(public['retry_identity_supported'])
+        response = await self.resume(operation)
+        self.assertTrue(response['pending'])
+        self.assertFalse(response['local_storage_verified'])
+        self.assertEqual(self.m.saved[-1]['library_transaction'], prior)
+        self.assertEqual(self.m.saved[-1]['library_submission']['stage'], 'prepared')
+        self.assertEqual((await self.finish())['stage'], 'complete')
+        self.assertEqual(self.lib.delivery_response()['delivery']['operation_id'], operation)
+        self.assertEqual(self.commands('register'), [('register', 21), ('register', 22)])
+        self.assertEqual(self.m.client.selected, 22)
+
+    async def test_same_file_send_resumes_retained_source_once(self):
+        operation = self.failed_submission()
+        with self.assertRaises(FrameError):
+            await self.submit(jpeg((1, 2, 3)))
+        self.assertEqual(self.m.client.events, [])
+        response = await self.submit(jpeg())
+        self.assertTrue(response['pending'])
+        self.assertEqual(response['delivery']['operation_id'], operation)
+        self.assertEqual((await self.finish())['stage'], 'complete')
+        self.assertEqual(self.commands('register'), [('register', 21)])
+
+    async def test_stale_button_cannot_retry_another_photo_or_restart_active_send(self):
+        operation = self.failed_submission()
+        before = copy.deepcopy(self.m.data)
+        with self.assertRaises(FrameError):
+            await self.resume('0' * 64)
+        self.assertEqual(self.m.data, before)
+        with patch.object(self.lib, 'queue_delivery') as queue:
+            await self.resume(operation)
+            with self.assertRaises(FrameError):
+                await self.resume(operation)
+            queue.assert_called_once()
+        self.assertEqual(self.m.client.events, [])
+
+    async def test_raw_retry_refuses_changed_picture_layout_or_pending_work(self):
+        operation = self.failed_submission()
+        for change in ('different_bytes', 'invalid_encoding', 'layout', 'pending_cloud_registration',
+                       'pending_replacement', 'notification'):
+            with self.subTest(change=change):
+                original = copy.deepcopy(self.m.data)
+                if change == 'different_bytes':
+                    self.m.data['library_submission']['source_b64'] = base64.b64encode(b'changed').decode()
+                elif change == 'invalid_encoding':
+                    self.m.data['library_submission']['source_b64'] = '!'
+                elif change == 'layout':
+                    self.m.data['layout']['flipped'] = False
+                elif change == 'notification':
+                    self.m.notifications = True
+                else:
+                    self.m.data[change] = {'sha256': operation}
+                before = copy.deepcopy(self.m.data)
+                with self.assertRaises(FrameError):
+                    await self.resume(operation)
+                self.assertEqual(self.m.data, before)
+                self.assertEqual(self.m.client.events, [])
+                self.assertFalse(self.m.tasks)
+                self.m.data = original
+                self.m.notifications = False
+
+    async def test_read_timeouts_are_bounded_private_and_recoverable(self):
+        raw = jpeg()
+        with patch.object(self.m.client, 'reported_state', side_effect=TimeoutError('PRIVATE_PROBE')) as read:
+            operation = (await self.submit(raw))['delivery']['operation_id']
+            await self.finish()
+        self.assertEqual(read.await_count, 3)
+        self.assertEqual(self.m.client.events, [])
+        self.assertEqual(base64.b64decode(self.m.saved[-1]['library_submission']['source_b64']), raw)
+        public = self.lib.delivery_response()['delivery']
+        self.assertTrue(public['retryable_source'])
+        self.assertNotIn('PRIVATE_PROBE', json.dumps(public))
+        self.assertNotIn('source_b64', public)
+        await self.resume(operation)
+        self.assertEqual((await self.finish())['stage'], 'complete')
+        self.assertEqual(self.commands('register'), [('register', 21)])
+
+    async def test_transient_cloud_read_failure_recovers_in_same_worker(self):
+        read = self.m.client.reported_state
+        calls = 0
+        async def transient():
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise FrameError('SwitchBot request timed out; outcome may be pending')
+            return await read()
+        with patch.object(self.m.client, 'reported_state', transient):
+            await self.submit(jpeg())
+            self.assertEqual((await self.finish())['stage'], 'complete')
+        self.assertGreaterEqual(calls, 2)
+        self.assertEqual(self.commands('register'), [('register', 21)])
+        self.assertEqual(self.commands('show'), [('show', 21)])
+
+    async def test_conversion_errors_are_not_retried_as_frame_timeouts(self):
+        with patch.object(self.m, 'prepare_library_source', side_effect=TimeoutError('PRIVATE_ENCODER')) as prepare:
+            await self.submit(jpeg())
+            self.assertEqual((await self.finish())['stage'], 'delivery_error')
+        prepare.assert_awaited_once()
+        public = self.lib.delivery_response()['delivery']
+        self.assertNotIn('PRIVATE_ENCODER', json.dumps(public))
+        self.assertEqual(self.m.client.events, [])
+
+    async def test_failed_retry_save_rolls_back_before_starting_worker(self):
+        operation = self.failed_submission()
+        before = copy.deepcopy(self.m.data)
+        self.m.fail_save = True
+        with self.assertRaises(OSError):
+            await self.resume(operation)
+        self.assertEqual(self.m.data, before)
+        self.assertFalse(self.m.tasks)
+        self.assertEqual(self.m.client.events, [])
+
+    async def test_failed_gallery_handoff_retains_only_original_submission(self):
+        save = self.m.save_verified
+        async def fail_handoff():
+            if 'library_transaction' in self.m.data and 'library_submission' not in self.m.data:
+                raise OSError('synthetic handoff failure')
+            await save()
+        with patch.object(self.m, 'save_verified', fail_handoff):
+            operation = (await self.submit(jpeg()))['delivery']['operation_id']
+            self.assertEqual((await self.finish())['stage'], 'delivery_error')
+        self.assertTrue(all('library_transaction' not in state for state in self.m.saved))
+        self.assertNotIn('library_transaction', self.m.data)
+        self.assertEqual(self.m.saved[-1]['library_submission']['sha256'], operation)
+        self.assertEqual(self.m.client.events, [])
+        await self.resume(operation)
+        self.assertEqual((await self.finish())['stage'], 'complete')
+        self.assertEqual(len(self.commands('register')), 1)
+
+    async def failed_registration_save(self):
+        save = self.m.save_verified
+        async def fail_intent():
+            if self.m.data.get('library_transaction', {}).get('stage') == 'registering':
+                raise OSError('synthetic intent failure')
+            await save()
+        with patch.object(self.m, 'save_verified', fail_intent):
+            operation = (await self.submit(jpeg()))['delivery']['operation_id']
+            self.assertEqual((await self.finish())['stage'], 'delivery_error')
+        self.assertNotIn('library_submission', self.m.saved[-1])
+        self.assertEqual(self.m.saved[-1]['library_transaction']['delivery'].get('registration_attempts', 0), 0)
+        self.assertEqual(self.m.client.events, [])
+        return operation
+
+    async def test_zero_attempt_archive_can_resume_after_restart_without_reconverting(self):
+        operation = await self.failed_registration_save()
+        self.clock.now += 2 * self.lib.delivery_timeout
+        self.m.data = copy.deepcopy(self.m.saved[-1])
+        self.lib = Library(self.m)
+        self.assertTrue(self.lib.delivery_response()['delivery']['retryable_source'])
+        with patch.object(self.m, 'prepare_library_source', side_effect=AssertionError('Repeated conversion')):
+            await self.resume(operation)
+            self.assertEqual((await self.finish())['stage'], 'complete')
+        self.assertEqual(len(self.commands('register')), 1)
+
+    async def test_archive_retry_refuses_wrong_bytes_changed_layout_or_registration_evidence(self):
+        operation = await self.failed_registration_save()
+        with patch.object(self.lib, 'verify', return_value=b'wrong bytes'):
+            with self.assertRaises(FrameError):
+                await self.resume(operation)
+        for change in ('layout', 'attempt', 'ledger', 'pending'):
+            with self.subTest(change=change):
+                self.m.data = copy.deepcopy(self.m.saved[-1])
+                transaction = self.m.data['library_transaction']
+                if change == 'layout':
+                    self.m.data['layout']['flipped'] = False
+                elif change == 'attempt':
+                    transaction['delivery']['registration_attempts'] = 1
+                elif change == 'ledger':
+                    self.m.data['cloud_art_uploads'] = {transaction['sha256']: 21}
+                else:
+                    self.m.data['pending_cloud_registration'] = {'sha256': transaction['sha256']}
+                with self.assertRaises(FrameError):
+                    await self.resume(operation)
+                self.assertFalse(self.m.tasks)
+                self.assertEqual(self.m.client.events, [])
+
+    async def test_lost_registration_reply_is_never_replayed_by_retry_or_same_file_send(self):
+        async def ambiguous(content):
+            self.m.client.events.append(('register', 21))
+            raise TimeoutError('ambiguous result')
+        with patch.object(self.m, 'cloud_art', ambiguous):
+            operation = (await self.submit(jpeg()))['delivery']['operation_id']
+            self.assertEqual((await self.finish())['stage'], 'delivery_error')
+            self.assertFalse(self.lib.delivery_response()['delivery'].get('retryable_source'))
+            with self.assertRaises(FrameError):
+                await self.resume(operation)
+            with self.assertRaises(FrameError):
+                await self.submit(jpeg())
+        self.assertEqual(self.m.client.events, [('register', 21)])
+        self.assertFalse(self.m.tasks)
+
+    async def test_second_capacity_read_timeout_allows_verified_archive_retry(self):
+        from test_controller import manager
+        cloud = manager()
+        cloud.config.update(self.m.config, connection_mode='wifi')
+        cloud.data = self.m.data
+        cloud.client.reported_state = AsyncMock(side_effect=TimeoutError('synthetic status timeout'))
+        cloud.client.register_image = AsyncMock()
+        with patch.object(self.m, 'cloud_art', cloud.cloud_art):
+            operation = (await self.submit(jpeg()))['delivery']['operation_id']
+            self.assertEqual((await self.finish())['stage'], 'delivery_error')
+        cloud.client.reported_state.assert_awaited_once()
+        cloud.client.register_image.assert_not_awaited()
+        self.assertTrue(self.lib.delivery_response()['delivery']['retryable_source'])
+        self.assertNotIn('pending_cloud_registration', self.m.data)
+        await self.resume(operation)
+        self.assertEqual((await self.finish())['stage'], 'complete')
+        self.assertEqual(self.commands('register'), [('register', 21)])
+
+    async def saved_registration_receipt(self):
+        """Run the real cloud registration and delay its catalogue visibility."""
+        from test_controller import manager, ns
+
+        cloud = manager()
+        cloud.config.update(self.m.config, connection_mode='wifi')
+        cloud.data, cloud.client = self.m.data, self.m.client
+        cloud.save_verified = self.m.save_verified
+        cloud.client.upload_assets = AsyncMock(return_value=['21.jpg', 'thumb.jpg', 'data.bin'])
+        async def register(names):
+            self.m.client.events.append(('register', 21))
+            return 21
+        cloud.client.register_image = register
+        native = types.SimpleNamespace(cloud_assets=lambda *args: (b'main', b'thumb', b'data'))
+        with patch.object(self.lib, 'queue_delivery'):
+            await self.send()
+        with patch.dict(ns, {'__package__': 'receipt_test'}), \
+                patch.dict(sys.modules, {'receipt_test.native_image': native}), \
+                patch.object(self.m, 'cloud_art', cloud.cloud_art):
+            async with self.m.lock:
+                delay = await self.lib.delivery_step()
+        saved = self.m.saved[-1]['library_transaction']
+        self.assertEqual(saved['registration_receipt'],
+                         {'index': 21, 'sha256': saved['sha256'], 'filename': '21.jpg'})
+        self.assertGreater(delay, 0)
+        self.assertEqual(self.m.client.events, [('register', 21)])
+        self.clock.now += delay
+
+    async def test_delayed_catalogue_receipt_survives_restart_without_registering_again(self):
+        await self.saved_registration_receipt()
+        self.m.data = copy.deepcopy(self.m.saved[-1])
+        self.lib = Library(self.m)
+        self.m.client.items[21] = row(21)
+        self.lib.queue_delivery()
+        transaction = await self.finish()
+        self.assertEqual(transaction['stage'], 'complete')
+        self.assertEqual(transaction['new_identity'], self.lib.identity(row(21)))
+        self.assertEqual(self.commands('register'), [('register', 21)])
+        self.assertEqual(self.commands('show'), [('show', 21)])
+
+    async def test_receipt_with_mismatched_filename_cannot_claim_another_image(self):
+        await self.saved_registration_receipt()
+        self.m.client.items[21] = dict(row(21), mainImageUrl='https://synthetic.invalid/other.jpg')
+        self.m.client.stored.add(21)
+        self.m.client.selected = 21
+        self.lib.queue_delivery()
+        self.assertEqual((await self.finish())['stage'], 'delivery_error')
+        public = self.lib.delivery_response()
+        self.assertFalse(public['local_storage_verified'])
+        self.assertFalse(public['delivery'].get('retryable_source'))
+        with self.assertRaises(FrameError):
+            await self.resume(public['delivery']['operation_id'])
+        self.assertEqual(self.m.client.events, [('register', 21)])
+        self.assertFalse(self.lib.cleanup_pending())
+
+    async def test_explicit_delivery_retry_renews_only_the_bounded_device_attempts(self):
+        self.m.client.fail_delivery = True
+        operation = (await self.submit(jpeg()))['delivery']['operation_id']
+        self.assertEqual((await self.finish())['stage'], 'delivery_exhausted')
+        self.assertEqual(len(self.commands('download')), self.lib.max_attempts)
+        public = self.lib.delivery_response()['delivery']
+        self.assertIs(public['requires_reconciliation'], False)
+        self.assertIs(public['retry_identity_supported'], True)
+        self.clock.now += self.lib.delivery_timeout
+        response = await self.resume(operation)
+        self.assertTrue(response['pending'])
+        self.assertEqual((await self.finish())['stage'], 'delivery_exhausted')
+        self.assertEqual(self.commands('register'), [('register', 21)])
+        self.assertEqual(len(self.commands('download')), 2 * self.lib.max_attempts)
+        self.assertEqual(self.commands('show'), [])
+        self.assertFalse(self.lib.cleanup_pending())
+
+    async def test_explicit_registered_retry_uses_existing_identity_and_fresh_selection(self):
+        self.m.client.fail_delivery = True
+        operation = (await self.submit(jpeg()))['delivery']['operation_id']
+        self.assertEqual((await self.finish())['stage'], 'delivery_exhausted')
+        original = copy.deepcopy(self.m.client.items[21])
+        self.m.client.items[21]['id'] = 'reused-slot'
+        with self.assertRaises(FrameError):
+            await self.resume(operation)
+        self.m.client.items[21] = original
+        self.m.client.stored.add(21)
+        self.m.client.selected = 21
+        events = list(self.m.client.events)
+        result = await self.resume(operation)
+        self.assertTrue(result['local_storage_verified'])
+        self.assertEqual(result['delivery']['operation_id'], operation)
+        self.assertEqual(self.m.client.events, events)
+        self.assertEqual(len(self.commands('register')), 1)
 
     async def test_prompt_pending_before_registration_or_device_commands(self):
         response=await self.send()
