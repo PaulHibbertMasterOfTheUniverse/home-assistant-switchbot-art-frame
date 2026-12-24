@@ -2,7 +2,9 @@
 
 Upload pictures, save a private artwork gallery in Home Assistant, create artwork, control multiple frames and show notification or bin-day pictures from automations.
 
-**Public beta.** The device controls have been tested on real frames. Guided setup is new in this release. This is an independent custom integration, not an official SwitchBot integration.
+**Public beta.** This independent Home Assistant integration has been tested on selected frames. See [release validation](docs/VALIDATION.md) for hardware coverage and limitations.
+
+**Upgrading to 0.7.4-beta.1?** Update the integration, restart Home Assistant, then refresh the dashboard in your browser or companion app. If an eligible Wi-Fi upload stopped, choose the affected frame and press **Retry saved picture**. You can leave the file picker empty.
 
 ## What works locally?
 
@@ -17,7 +19,7 @@ Frame 2 needs an initial SwitchBot account connection to obtain its Bluetooth ke
 
 ## Install
 
-This first beta targets **Home Assistant 2026.11.0 or newer**. Older releases are not covered by its setup validation.
+This beta targets **Home Assistant 2026.11.0 or newer**. Older releases are not covered by its setup validation.
 
 1. Download the release ZIP and extract it.
 2. Copy `custom_components/switchbot_frame_control` into your Home Assistant configuration directory's `custom_components` folder. Keep that exact folder name.
@@ -84,7 +86,9 @@ Source code is MIT licensed, with required third-party notices. The optional exa
 
 ## Optional upload-first library
 
-Version 0.7.2-beta.1 adds opt-in upload-first/background cleanup for original 31.5-inch Wi-Fi frames. Existing collections are not automatically purged. Read the backup, removal and recovery details in [the library guide](docs/LIBRARY.md) before enabling it.
+On the **original 31.5-inch frame in Wi-Fi mode**, you can opt into uploading the new picture first and cleaning up the previous one in the background. Existing collections are not automatically purged. Read the backup, removal and recovery details in [the library guide](docs/LIBRARY.md) before enabling it.
+
+In this mode, 0.7.4-beta.1 gives slow frame-status checks up to 65 seconds each and makes up to three attempts for temporary readiness failures. **Retry saved picture** resumes an eligible stopped upload from Home Assistant. If SwitchBot may already have created an album entry and its identity is unclear, the integration stops to avoid making a duplicate.
 
 ### Delivery feedback
 
