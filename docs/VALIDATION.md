@@ -1,4 +1,10 @@
-# Release validation — 10 November 2026
+# Release validation
+
+## 0.7.4-beta.1 saved Wi-Fi uploads
+
+On a related development installation, an original 31.5-inch Wi-Fi frame reported the saved picture stored and selected after one download and one selection. A person checked the finished display and confirmed the whole picture was upright. This observation applies to that installation and frame.
+
+The public integration reads the frame status reported through SwitchBot's cloud. Its automated checks use simulated responses for readiness timeouts, saved-picture recovery and registration safeguards. GitHub Actions cannot verify a physical display. The public package has not had a separate end-to-end hardware test for this change. The retry changes apply only to the [optional original 31.5-inch Wi-Fi library](LIBRARY.md).
 
 ## Real device evidence carried into this beta
 
