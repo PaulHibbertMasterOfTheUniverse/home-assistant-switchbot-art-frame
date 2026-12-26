@@ -5,7 +5,7 @@ https://github.com/PaulHibbertMasterOfTheUniverse/home-assistant-switchbot-art-f
 
 Read the README, the latest release notes, docs/PRIVACY.md and docs/TROUBLESHOOTING.md before giving instructions. If you cannot access those files, say so and ask me to paste the relevant non-private documentation; do not invent setup steps.
 
-First establish my frame generation, exact screen size, Home Assistant version and whether I have a working connectable Bluetooth adapter or active proxy. The validated Frame 2 profile is 13.3-inch. Frame 2 supports local Bluetooth uploads after initial account/key setup; original Frame 1 new uploads require SwitchBot cloud/Wi-Fi. Do not call Wi-Fi mode local or imply that online AI generation runs locally.
+First establish my frame generation, exact screen size, Home Assistant version and whether I have a working connectable Bluetooth adapter or active proxy. The validated Frame 2 profiles are 13.3-inch and, in Bluetooth-only mode, 31.5-inch. Frame 2 supports local Bluetooth uploads after initial account/key setup; original Frame 1 new uploads require SwitchBot cloud/Wi-Fi. Do not call Wi-Fi mode local or imply that online AI generation runs locally.
 
 Guide me through the published install/setup flow a small number of steps at a time. The package includes the integration, a dashboard card and optional notification-switch behaviour. It does not automatically configure Alexa or Google Home account linking. I can use the optional baby-asleep example or my own image.
 

@@ -55,7 +55,9 @@ def frame_configs(settings):
         item.setdefault('local_key_file','frame_local_private.json')
         item.setdefault('baby_image_file','frame_baby_asleep.jpg')
         size=item.get('panel_size','7.3' if item.get('model')=='frame1' else '13.3')
-        if item.get('model','frame2')=='frame2' and size!='13.3':raise FrameError('Only the 13.3-inch Frame 2 profile is validated')
+        if item.get('model','frame2')=='frame2':
+            if size not in ('13.3','31.5'):raise FrameError('Only the 13.3-inch and 31.5-inch Frame 2 profiles are validated')
+            if size=='31.5' and item.get('connection_mode','local')!='local':raise FrameError('The 31.5-inch Frame 2 is validated over Bluetooth only')
         item['panel_size']=size
         device=item['device_id'].replace(':','').upper()
         if item['id'] in ids or device in devices or item['status_entity'] in entities or item['local_key_file'] in key_files:
@@ -110,7 +112,7 @@ def jpeg_bytes(raw):
         with Image.open(io.BytesIO(raw)) as source:
             if source.width*source.height>40_000_000: raise FrameError('Image dimensions are too large')
             source=ImageOps.exif_transpose(source).convert('RGB')
-            source.thumbnail((2400,2400))
+            source.thumbnail((2560,2560))
             output=io.BytesIO();source.save(output,'JPEG',quality=92)
             return output.getvalue()
     except (UnidentifiedImageError,OSError,Image.DecompressionBombError) as error:
@@ -192,6 +194,7 @@ class Manager:
 
     async def set_connection_mode(self,mode):
         if mode not in ('local','hybrid','wifi'):raise FrameError('Choose local, hybrid or wifi mode')
+        if mode!='local' and self.config.get('model','frame2')=='frame2' and self.config.get('panel_size')=='31.5':raise FrameError('The 31.5-inch Frame 2 is validated over Bluetooth only')
         async with self.lock:
             if mode!='local' and not self.config.get('credentials_file'):
                 raise FrameError('Wi-Fi/cloud access has not been configured for this frame')
@@ -546,9 +549,9 @@ class Manager:
                         if len(missing)!=1:raise FrameError('Baby image tracking needs review before restoring images')
                         if self.config.get('model')=='frame1':raise FrameError('Original-frame notification image is missing; provision it through Wi-Fi mode')
                         source=await self.read_local_baby()
-                        data=await self.hass.async_add_executor_job(panel_bytes,source)
+                        data=await self.hass.async_add_executor_job(panel_bytes,source,self.config.get('panel_size','13.3'))
                         await self.wait_native_idle(frame)
-                        for index in missing:await asyncio.wait_for(frame.upload_native(index,data),180)
+                        for index in missing:await asyncio.wait_for(frame.upload_native(index,data),self.native_transfer_timeout(data))
                         indices=set(await frame.indices())
                         if not missing.issubset(indices):raise FrameError('The frame did not confirm the restored baby picture')
                 self.data['normal_indices']=sorted(indices-set(self.data['baby_indices']))
@@ -663,6 +666,11 @@ class Manager:
             await asyncio.sleep(2)
         raise FrameError('The frame is still downloading another picture. No Bluetooth image write was started; retry this saved picture later')
 
+    @staticmethod
+    def native_transfer_timeout(data):
+        # 180 s for a 13.3-inch buffer; larger panels get the same time per byte.
+        return max(180,180*len(data)/960000)
+
     async def ensure_local_art(self,index,content=None):
         # A catalogue bit proves allocation, not intact panel pixels. An explicit
         # send with source bytes must rewrite that same slot, including retries.
@@ -671,7 +679,7 @@ class Manager:
                 if index in await frame.indices():return
         if content is not None:
             self.publish('transferring')
-            data=await self.hass.async_add_executor_job(panel_bytes,content)
+            data=await self.hass.async_add_executor_job(panel_bytes,content,self.config.get('panel_size','13.3'))
             done=0;packet_size=0;stage='connect'
             def progress(sent,total,size):
                 nonlocal done,packet_size
@@ -686,7 +694,7 @@ class Manager:
                         stage='download idle check'
                         await self.wait_native_idle(frame)
                         stage='image transfer'
-                        await asyncio.wait_for(frame.upload_native(index,data,progress),180)
+                        await asyncio.wait_for(frame.upload_native(index,data,progress),self.native_transfer_timeout(data))
                         stage='final storage check'
                         if index not in await frame.indices():
                             raise FrameError('Bluetooth transfer finished but the picture was not confirmed in frame storage')

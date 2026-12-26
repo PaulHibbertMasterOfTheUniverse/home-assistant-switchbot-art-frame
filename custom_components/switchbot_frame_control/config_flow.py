@@ -13,7 +13,8 @@ PASSWORD=selector.TextSelector(selector.TextSelectorConfig(type=selector.TextSel
 
 def validate_details(details,model):
     size=details['panel_size'];mode=details['connection_mode']
-    if model=='frame2' and size!='13.3':raise FrameError('Only the 13.3-inch Frame 2 is validated')
+    if model=='frame2' and size not in ('13.3','31.5'):raise FrameError('Only the 13.3-inch and 31.5-inch Frame 2 are validated')
+    if model=='frame2' and size=='31.5' and mode!='local':raise FrameError('The 31.5-inch Frame 2 is validated over Bluetooth only')
     if model=='frame1' and size not in ('7.3','13.3','31.5'):raise FrameError('Unsupported original frame size')
     if mode!='local' and not details.get('keep_cloud_login'):raise FrameError('Wi-Fi and hybrid modes require retained SwitchBot sign-in')
     if details.get('waterfall_entity') and not (details.get('use_example_image') or details.get('baby_image_file')):raise FrameError('Choose a notification picture')
@@ -69,7 +70,7 @@ class ConfigFlow(config_entries.ConfigFlow,domain=DOMAIN):
                 return self.async_create_entry(title=details['name'],data={'settings':settings,'seed':seed,'local':local})
             except FrameError:errors['base']='setup_failed'
             except Exception:errors['base']='unknown'
-        sizes=['13.3'] if frame['model']=='frame2' else ['7.3','13.3','31.5']
+        sizes=['13.3','31.5'] if frame['model']=='frame2' else ['7.3','13.3','31.5']
         return self.async_show_form(step_id='details',data_schema=vol.Schema({
             vol.Required('name',default=frame['name']):str,
             vol.Required('panel_size',default=sizes[0]):vol.In(sizes),

@@ -34,7 +34,9 @@ class HomeAssistantSetupTests(unittest.IsolatedAsyncioTestCase):
   self.assertNotIn('credentials_file',result['data']['settings'])
   self.assertEqual(result['data']['local']['device_id'],frame['device_id'])
  async def test_rejects_unsupported_frame2_size_and_missing_cloud_login(self):
-  with self.assertRaises(Exception):self.module.validate_details({'panel_size':'31.5','connection_mode':'local'},'frame2')
+  with self.assertRaises(Exception):self.module.validate_details({'panel_size':'7.3','connection_mode':'local'},'frame2')
+  self.module.validate_details({'panel_size':'31.5','connection_mode':'local'},'frame2')
+  with self.assertRaises(Exception):self.module.validate_details({'panel_size':'31.5','connection_mode':'hybrid','keep_cloud_login':True},'frame2')
   with self.assertRaises(Exception):self.module.validate_details({'panel_size':'13.3','connection_mode':'wifi','keep_cloud_login':False},'frame2')
  async def test_entry_setup_and_unload_do_not_upload_or_select(self):
   import custom_components.switchbot_frame_control as integration

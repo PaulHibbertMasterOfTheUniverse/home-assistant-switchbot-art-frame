@@ -10,6 +10,10 @@ The public integration reads the frame status reported through SwitchBot's cloud
 
 The development build was physically tested with a 13.3-inch Frame 2 using local Bluetooth image uploads and stored-image selection, including Wi-Fi-blocked tests. Original-frame profiles cover 7.3,13.3 and31.5-inch sizes; their new uploads use SwitchBot cloud/Wi-Fi. The 31.5-inch orientation correction and improved colour rendering were confirmed on the physical screen. That does not establish support for every firmware, region, adapter or proxy.
 
+## 31.5-inch Frame 2
+
+One 31.5-inch AI Art Frame 2 (firmware 2.2) was tested in Bluetooth-only mode, including through an ESPHome Bluetooth proxy, using a fork with the same buffer layout, orientation and transfer code. Its panel uses the original 31.5-inch frame's scanline layout, mounted upside down. Portrait and landscape pictures were complete and upright on the physical screen. A 1,843,200-byte transfer took about 2.5 to 3.5 minutes. One transfer over a weak link broke off at 96% and succeeded on the automatic second attempt. This port itself has only been checked by automated tests. Other firmware, Wi-Fi/cloud delivery and hybrid mode are untested.
+
 ## New public setup
 
 A generic installation identity and app login discovered four supported frames across both generations. The public module retrieved a correctly sized per-frame Bluetooth key and read its cloud catalogue. No packet-capture template was needed. This read-only check used the EU account region. Other supported account regions select fixed hosts but have not been verified with regional accounts.
@@ -25,7 +29,7 @@ The publication tree was built by an allowlist from source and synthetic tests. 
 ## Remaining beta limits
 
 - The new guided setup has not yet been installed in a second household.
-- Frame2 sizes other than13.3-inch are disabled.
+- Frame 2 sizes other than 13.3-inch and 31.5-inch are disabled. The 31.5-inch Frame 2 is limited to Bluetooth-only mode; Wi-Fi/cloud delivery has not been tested on it.
 - Original-frame new-image transfer is not local Bluetooth.
 - Social-only and additional verification-code account flows are not implemented.
 - Retained account login is required for automatic cloud reconnect; purely local entries need re-adding after a key-changing reset.

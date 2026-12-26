@@ -44,6 +44,12 @@ class Tests(unittest.IsolatedAsyncioTestCase):
   frame.client.write_gatt_char.assert_not_awaited()
 
 class RetryTests(unittest.IsolatedAsyncioTestCase):
+ async def test_large_frame_buffer_is_sent_completely_and_other_sizes_are_rejected(self):
+  frame=object.__new__(ble.LocalFrame);frame.raw=AsyncMock(return_value=b'\x01')
+  frame.client=types.SimpleNamespace(services=types.SimpleNamespace(get_characteristic=lambda _:types.SimpleNamespace(max_write_without_response_size=244)))
+  await frame.upload_native(4092,b'\x11'*1843200)
+  self.assertEqual(frame.raw.await_count,227) # start, 225 blocks, finish
+  with self.assertRaises(ValueError):await frame.upload_native(4092,b'\x11'*192000)
  async def test_rejected_block_is_retried_at_the_same_offset(self):
   frame=object.__new__(ble.LocalFrame);frame.info=AsyncMock()
   frame.client=types.SimpleNamespace(services=types.SimpleNamespace(get_characteristic=lambda _:types.SimpleNamespace(max_write_without_response_size=244)))

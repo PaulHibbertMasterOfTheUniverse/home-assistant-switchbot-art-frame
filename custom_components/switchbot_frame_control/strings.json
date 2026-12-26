@@ -18,7 +18,7 @@
       },
       "details": {
         "title": "Choose how this frame works",
-        "description": "Bluetooth-only image upload is supported for the 13.3-inch Frame 2. Original frames need Wi-Fi and SwitchBot cloud for new pictures. Retaining cloud sign-in is optional for Bluetooth-only use. Notification settings are optional.",
+        "description": "Bluetooth-only image upload is supported for the 13.3-inch and 31.5-inch Frame 2; choose Bluetooth only for the 31.5-inch. Original frames need Wi-Fi and SwitchBot cloud for new pictures. Retaining cloud sign-in is optional for Bluetooth-only use. Notification settings are optional.",
         "data": {
           "name": "Name in Home Assistant",
           "panel_size": "Screen size (inches)",

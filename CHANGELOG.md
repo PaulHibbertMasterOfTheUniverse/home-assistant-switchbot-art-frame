@@ -1,3 +1,8 @@
+# Unreleased
+
+- Add the 31.5-inch AI Art Frame 2 in Bluetooth-only mode. Pictures are 2560x1440 (1,843,200 bytes), almost twice the 13.3-inch size, so a transfer takes about twice as long and gets a proportionally longer time limit. The 13.3-inch limit stays 180 seconds.
+- Send pictures for 31.5-inch frames at their full 2560 pixels. They were reduced to 2400 pixels first and enlarged again. This also applies to the original 31.5-inch frame.
+
 # 0.7.4-beta.1 — 24 December 2026
 
 - Give frame-status checks up to 65 seconds instead of 20 in the optional upload-first library for the original 31.5-inch Wi-Fi frame. Allow up to three attempts for temporary readiness failures.

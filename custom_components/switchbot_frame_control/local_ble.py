@@ -58,7 +58,7 @@ class LocalFrame:
   self._transfer_write_size=min(244,limit)
   return self._transfer_write_size
  async def upload_native(self,index,data,progress=None):
-  if not 1<=index<=20480 or len(data)!=960000:raise ValueError('Invalid 13.3-inch panel data')
+  if not 1<=index<=20480 or len(data) not in (960000,1843200):raise ValueError('Invalid Frame 2 panel data')
   characteristic=self.client.services.get_characteristic(TX)
   # Linux may initially report the default size before MTU negotiation settles.
   for _ in range(10):
