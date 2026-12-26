@@ -10,7 +10,7 @@ Upload pictures, save a private artwork gallery in Home Assistant, create artwor
 
 | Frame | New picture upload | Select pictures already stored | Supported sizes |
 | --- | --- | --- | --- |
-| AI Art Frame 2 | **Local Bluetooth** in Bluetooth-only mode | Local Bluetooth | 13.3-inch |
+| AI Art Frame 2 | **Local Bluetooth** in Bluetooth-only mode | Local Bluetooth | 13.3-inch; 31.5-inch in Bluetooth-only mode |
 | Original AI Art Frame | **SwitchBot cloud and frame Wi-Fi required** | Bluetooth, or cloud in Wi-Fi mode | 7.3, 13.3 and 31.5-inch profiles |
 
 The original frame's upload limitation is explicit: Wi-Fi mode is cloud control, not a local network API. Other Frame 2 sizes are not enabled because their display format has not been validated. Regional cloud hosts are selected from your account; only the EU host has been tested on hardware so far.

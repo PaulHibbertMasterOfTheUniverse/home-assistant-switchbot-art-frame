@@ -1,4 +1,4 @@
-"""Prepare the verified 13.3-inch Frame 2 six-colour display buffer."""
+"""Prepare the verified 13.3-inch and 31.5-inch Frame 2 six-colour display buffers."""
 import io
 import colorsys
 from PIL import Image, ImageOps
@@ -34,16 +34,19 @@ def stucki(image, indexed=False):
     result=Image.frombytes('P',image.size,bytes(out));result.putpalette([v for c in PALETTE for v in c]+[0]*750)
     return result if indexed else result.convert('RGB')
 
-def panel_bytes(content):
+def panel_bytes(content,size='13.3'):
+    large=size=='31.5'
     with Image.open(io.BytesIO(content)) as source:
-        image=ImageOps.fit(ImageOps.exif_transpose(source).convert('RGB'),(1600,1200))
-        image=image.rotate(270,expand=True)
+        image=ImageOps.fit(ImageOps.exif_transpose(source).convert('RGB'),(2560,1440) if large else (1600,1200))
+        # The 31.5-inch Frame 2 panel is mounted upside down compared with the original.
+        image=image.rotate(180 if large else 270,expand=True)
     palette=Image.new('P',(1,1))
     colours=[(0,0,0),(255,255,255),(255,255,0),(255,0,0),(0,0,255),(0,255,0)]
     palette.putpalette([v for colour in colours for v in colour]+[0]*750)
     pixels=image.quantize(palette=palette,dither=Image.Dither.FLOYDSTEINBERG).tobytes()
     mapping=[0,1,2,3,5,6]+[0]*250
     packed=bytes((mapping[pixels[i]]<<4)|mapping[pixels[i+1]] for i in range(0,len(pixels),2))
+    if large:return original_large_scanlines(packed)
     # Each half of the panel is stored as its own sequence of scanlines.
     return b''.join(packed[row*600+offset:row*600+offset+300]
                     for offset in (0,300) for row in range(1600))

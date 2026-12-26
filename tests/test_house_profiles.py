@@ -19,5 +19,16 @@ class Tests(unittest.TestCase):
    {'id':fid,'device_id':fid,'model':model,'panel_size':size,'connection_mode':mode,'local_key_file':fid+'.json'}
    for fid,model,size,mode in [('main_frame','frame2','13.3','local'),('small_frame','frame1','7.3','hybrid'),('large_frame','frame1','31.5','wifi'),('medium_frame','frame1','13.3','wifi')]]})
   self.assertEqual([(x['id'],x['panel_size'],x['connection_mode']) for x in configs[-2:]],[('large_frame','31.5','wifi'),('medium_frame','13.3','wifi')])
+ def test_large_frame2_is_accepted_for_bluetooth_only(self):
+  env=environment();item={'id':'large_frame2','device_id':'large_frame2','model':'frame2','panel_size':'31.5','local_key_file':'large.json'}
+  self.assertEqual(env['frame_configs']({'frames':[item]})[0]['panel_size'],'31.5')
+  for mode in ('hybrid','wifi'):
+   with self.assertRaises(env['FrameError']):env['frame_configs']({'frames':[{**item,'connection_mode':mode}]})
+ def test_large_frame2_uses_the_original_layout_upside_down(self):
+  image=Image.new('RGB',(2560,1440),'white');image.paste('red',(0,0,320,180));image.paste('blue',(2240,1260,2560,1440))
+  out=io.BytesIO();image.save(out,'PNG');buffer=native['panel_bytes'](out.getvalue(),'31.5')
+  # Same picture turned 180 degrees by hand: blue top left, red bottom right.
+  rows=[b'\x55'*160+b'\x11'*1120]*180+[b'\x11'*1280]*1080+[b'\x11'*1120+b'\x33'*160]*180
+  self.assertEqual(buffer,native['original_large_scanlines'](b''.join(rows)))
  def test_frame2_does_not_accept_unvalidated_size(self):
   with self.assertRaises(ValueError):native['cloud_assets'](picture(),'frame2','31.5')

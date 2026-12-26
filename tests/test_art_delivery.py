@@ -25,6 +25,10 @@ class Tests(unittest.IsolatedAsyncioTestCase):
   m=manager();f=Frame([],'01000700');f.indices.side_effect=[[7],[7]];f.upload_native=AsyncMock();f.command=AsyncMock();m.local_connection=AsyncMock(return_value=f)
   await m.ensure_local_art(7,picture());await m.ensure_local_art(7,picture())
   self.assertEqual(f.upload_native.await_count,2);self.assertEqual([call.args[0] for call in f.upload_native.await_args_list],[7,7]);f.command.assert_not_awaited()
+ async def test_large_frame_gets_its_own_buffer_and_a_longer_limit(self):
+  m=manager();m.config['panel_size']='31.5';f=Frame([],'01000700');f.indices.side_effect=[[7]];f.upload_native=AsyncMock();m.local_connection=AsyncMock(return_value=f)
+  await m.ensure_local_art(7,picture());self.assertEqual(len(f.upload_native.await_args.args[1]),1843200)
+  self.assertEqual(m.native_transfer_timeout(bytes(960000)),180);self.assertGreater(m.native_transfer_timeout(bytes(1843200)),340)
  async def test_native_timeout_reports_stage_without_selecting(self):
   m=manager();f=Frame([],'01000700');f.upload_native=AsyncMock(side_effect=TimeoutError());m.local_connection=AsyncMock(return_value=f)
   with self.assertRaisesRegex(FrameError,'Bluetooth image transfer failed after 3 attempts: TimeoutError'):

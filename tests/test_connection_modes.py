@@ -10,6 +10,11 @@ class Tests(unittest.IsolatedAsyncioTestCase):
   await a.set_connection_mode('wifi')
   self.assertEqual(a.connection_mode(),'wifi');self.assertEqual(b.connection_mode(),'local')
   a.local_connection.assert_not_awaited();a.client.authenticate.assert_not_awaited()
+ async def test_large_frame2_stays_bluetooth_only(self):
+  m=manager();m.local_key={'key':'private'};m.config['panel_size']='31.5'
+  for mode in ('hybrid','wifi'):
+   with self.assertRaisesRegex(FrameError,'Bluetooth only'):await m.set_connection_mode(mode)
+  await m.set_connection_mode('local');self.assertEqual(m.connection_mode(),'local')
  async def test_wifi_mode_never_calls_bluetooth(self):
   m=manager();m.data['connection_mode']='wifi';m.local_connection=AsyncMock(side_effect=AssertionError('Bluetooth forbidden'))
   m.cloud_art=AsyncMock(return_value=91);m.client.download=AsyncMock();m.client.select_downloaded=AsyncMock(return_value=True)
