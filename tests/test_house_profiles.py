@@ -21,3 +21,13 @@ class Tests(unittest.TestCase):
   self.assertEqual([(x['id'],x['panel_size'],x['connection_mode']) for x in configs[-2:]],[('large_frame','31.5','wifi'),('medium_frame','13.3','wifi')])
  def test_frame2_does_not_accept_unvalidated_size(self):
   with self.assertRaises(ValueError):native['cloud_assets'](picture(),'frame2','31.5')
+  with self.assertRaises(ValueError):native['cloud_assets'](picture(),'frame1','7.1')
+ def test_frame2_small_profile_uses_full_resolution_buffer(self):
+  main,thumb,split=native['cloud_assets'](picture(),'frame2','7.1')
+  with Image.open(io.BytesIO(main)) as im:self.assertEqual(im.size,(1600,1200))
+  self.assertEqual(len(split),960000)
+  # Default split layout is byte-identical to the verified 13.3-inch buffer.
+  self.assertEqual(split,native['panel_bytes'](main))
+  linear=native['panel_bytes'](main,'linear')
+  self.assertEqual(len(linear),960000);self.assertEqual(sorted(split),sorted(linear))
+  with self.assertRaises(ValueError):native['panel_bytes'](main,'other')

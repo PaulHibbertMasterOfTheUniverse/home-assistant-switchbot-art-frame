@@ -1,4 +1,9 @@
-"""Prepare the verified 13.3-inch Frame 2 six-colour display buffer."""
+"""Prepare the Frame 2 six-colour display buffer.
+
+The 13.3-inch layout is verified. The 7.1-inch Frame 2 has the same
+1600x1200 resolution; its controller layout is selectable ("split" like
+the 13.3-inch, or "linear" plain scanlines) until it is verified.
+"""
 import io
 import colorsys
 from PIL import Image, ImageOps
@@ -34,7 +39,10 @@ def stucki(image, indexed=False):
     result=Image.frombytes('P',image.size,bytes(out));result.putpalette([v for c in PALETTE for v in c]+[0]*750)
     return result if indexed else result.convert('RGB')
 
-def panel_bytes(content):
+FRAME2_SIZES=('13.3','7.1')
+PANEL_LAYOUTS=('split','linear')
+
+def panel_bytes(content,layout='split'):
     with Image.open(io.BytesIO(content)) as source:
         image=ImageOps.fit(ImageOps.exif_transpose(source).convert('RGB'),(1600,1200))
         image=image.rotate(270,expand=True)
@@ -44,6 +52,8 @@ def panel_bytes(content):
     pixels=image.quantize(palette=palette,dither=Image.Dither.FLOYDSTEINBERG).tobytes()
     mapping=[0,1,2,3,5,6]+[0]*250
     packed=bytes((mapping[pixels[i]]<<4)|mapping[pixels[i+1]] for i in range(0,len(pixels),2))
+    if layout=='linear':return packed
+    if layout!='split':raise ValueError('Unknown panel layout')
     # Each half of the panel is stored as its own sequence of scanlines.
     return b''.join(packed[row*600+offset:row*600+offset+300]
                     for offset in (0,300) for row in range(1600))
@@ -59,21 +69,22 @@ def original_large_scanlines(packed):
                 result.extend(((a&240)|((b&240)>>4),((a&15)<<4)|(b&15)))
     return bytes(result)
 
-def cloud_assets(content,model,size=None):
+def cloud_assets(content,model,size=None,layout='split'):
     """App-compatible cloud assets using an explicit panel profile.
 
     Original 13.3 and 31.5 scanline layouts come from the app's
     changeBinData13 and changeBinData31 routines respectively.
     """
     size=size or ('7.3' if model=='frame1' else '13.3')
-    dimensions={'7.3':(800,480),'13.3':(1600,1200),'31.5':(2560,1440)}
-    if size not in dimensions or (model=='frame2' and size!='13.3'):raise ValueError('Unsupported frame panel profile')
+    dimensions={'7.1':(1600,1200),'7.3':(800,480),'13.3':(1600,1200),'31.5':(2560,1440)}
+    if size not in dimensions or (model=='frame2' and size not in FRAME2_SIZES) or (model=='frame1' and size=='7.1'):raise ValueError('Unsupported frame panel profile')
     with Image.open(io.BytesIO(content)) as source:
         image=ImageOps.fit(ImageOps.exif_transpose(source).convert('RGB'),dimensions[size])
         out=io.BytesIO();image.save(out,'JPEG',quality=92);main=out.getvalue()
         thumb=image.copy();thumb.thumbnail((240,240));out=io.BytesIO();thumb.save(out,'JPEG',quality=80)
         thumbnail=out.getvalue()
     if size=='13.3':native=panel_bytes(main)
+    elif size=='7.1':native=panel_bytes(main,layout)
     else:
         if size=='7.3':image=image.rotate(270,expand=True)
         palette=Image.new('P',(1,1));colours=[(0,0,0),(255,255,255),(255,255,0),(255,0,0),(0,0,255),(0,255,0)]

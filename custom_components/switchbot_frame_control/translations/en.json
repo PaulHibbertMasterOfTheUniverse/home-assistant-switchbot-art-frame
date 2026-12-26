@@ -18,7 +18,7 @@
       },
       "details": {
         "title": "Choose how this frame works",
-        "description": "Bluetooth-only image upload is supported for the 13.3-inch Frame 2. Original frames need Wi-Fi and SwitchBot cloud for new pictures. Retaining cloud sign-in is optional for Bluetooth-only use. Notification settings are optional.",
+        "description": "Bluetooth-only image upload is supported for the 13.3-inch and 7.1-inch Frame 2. Original frames need Wi-Fi and SwitchBot cloud for new pictures. Retaining cloud sign-in is optional for Bluetooth-only use. Notification settings are optional.",
         "data": {
           "name": "Name in Home Assistant",
           "panel_size": "Screen size (inches)",
@@ -49,7 +49,8 @@
           "waterfall_entity": "Notification switch (blank disables)",
           "baby_image_file": "Notification image path",
           "cloudflare_account_id": "Cloudflare account ID (optional)",
-          "cloudflare_api_token": "Cloudflare Workers AI token (optional)"
+          "cloudflare_api_token": "Cloudflare Workers AI token (optional)",
+          "panel_layout": "Frame 2 panel layout"
         }
       }
     }
