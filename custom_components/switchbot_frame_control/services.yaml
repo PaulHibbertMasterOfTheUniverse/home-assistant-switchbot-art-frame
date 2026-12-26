@@ -126,11 +126,17 @@ retry_library_cleanup:
         text:
 
 resume_library_delivery:
-  name: Resume registered library delivery
-  description: Retry an existing uncertain delivery without registering a duplicate. Original 31.5-inch Wi-Fi profile only.
+  name: Retry saved picture
+  description: Resume a verified saved source or a known registered picture on an original 31.5-inch Wi-Fi frame. An uncertain registration cannot be repeated.
   fields:
     frame_id:
       required: true
+      selector:
+        text:
+    expected_operation_id:
+      name: Expected operation ID
+      description: Optional 64-character picture fingerprint from the current library operation. Refuses a stale retry.
+      required: false
       selector:
         text:
 

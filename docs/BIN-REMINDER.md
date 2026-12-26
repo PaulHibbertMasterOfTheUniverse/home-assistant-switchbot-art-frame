@@ -2,7 +2,7 @@
 
 **Tested device: original AI Art Frame, 31.5-inch, Wi-Fi/cloud mode.** This reminder currently rejects other models/sizes instead of pretending they support this cleanup protocol. All supported frames can still use the gallery and its artwork. Frame 2's existing local notification-switch feature remains available separately.
 
-The reminder checks the following morning's collection on your chosen weekday at **16:00**, displays blue/black/no-collection artwork, then at **19:30** restores the exact previous picture and removes the notification's device-local copy. The cloud album entry and HA example images are retained for reuse. One free cloud-album slot is needed on first use; existing photos are never silently deleted to make room.
+The reminder refreshes the following day's collection every six hours and again at **16:00**. A blue/black reminder can appear on **any weekday** before an actual collection, including holiday changes. Your configured `reminder_weekday` controls only the no-collection artwork when tomorrow has no collection. At **19:30** it restores the exact previous picture and removes the notification's device-local copy. The cloud album entry and HA example images are retained for reuse. One free cloud-album slot is needed on first use; existing photos are never silently deleted to make room.
 
 ## Install and configure
 
@@ -39,7 +39,7 @@ frame_bin_reminder:
   enabled: false
 ```
 
-Set `bin_property_uprn` privately in `secrets.yaml` to your own property's official UPRN, quoted as a string. The postcode/house-number lookup is not performed by this integration. The council feed and holiday rules are Erewash-specific; this is not a universal council scraper. Unpublished Christmas/New Year dates are treated as unknown, not cancellations. The calendar route above is available for other councils.
+Set `bin_property_uprn` privately in `secrets.yaml` to your own property's official UPRN, quoted as a string. The postcode/house-number lookup is not performed by this integration. The council feed and holiday rules are Erewash-specific; this is not a universal council scraper. During December and early January, the dated property calendar is checked against the official Christmas notice. Already-adjusted dates are used directly, never shifted twice. Missing notices, unpublished dates or contradictory data raise an error rather than guessing a cancellation. The calendar route above is available for other councils.
 
 ## Test, then enable
 
@@ -76,3 +76,11 @@ The 16:00 trigger starts an operation, not an instantaneous screen refresh. Orig
 The example fan artwork is optional and separately described in [artwork terms](../custom_components/switchbot_frame_control/examples/README.md). Keep your own calendar, UPRN, keys and backups private. This feature requires SwitchBot cloud access; do not advertise it as fully local.
 
 After configuring and restarting, select that frame in the Art Frame dashboard and use **Enable bin reminders** or **Disable bin reminders**. The section appears only for the configured reminder frame. Reminders default to off. Turning them off does not cancel cleanup of an already displayed reminder.
+
+## Schedule health and upgrades
+
+Version 0.7.3-beta.1 fixes a weekday-only trigger that could miss a collection moved to a different day. Update the main integration, then **also replace the manually installed `custom_components/frame_bin_reminder` folder** using `extras/frame_bin_reminder` from the new ZIP and restart Home Assistant. A HACS update of the main integration alone does not update this optional companion. Keep your existing private configuration and enabled setting.
+
+The reminder checks after startup and retries failed lookups at 15-minute intervals. Schedule errors create a persistent Home Assistant notification; they are not phone push alerts. The status sensor includes `schedule_error`, `last_schedule_attempt`, `checked_at`, `next_collection_date`, `next_collection`, `holiday_notice_verified`, and `schedule_revision`. Successful verification clears the dedicated schedule warning. Calendar sources only report a next collection when it is tomorrow; an empty tomorrow is not a search of future events.
+
+Home Assistant must be running. If it starts between 16:00 and 19:30 it can catch up a due reminder; a whole missed window cannot be recovered retrospectively. Council format changes can require maintenance. Verify the first unattended cycle and pay attention to schedule warnings.

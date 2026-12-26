@@ -1,4 +1,10 @@
-# Release validation — 10 November 2026
+# Release validation
+
+## 0.7.4-beta.1 saved Wi-Fi uploads
+
+On a related development installation, an original 31.5-inch Wi-Fi frame reported the saved picture stored and selected after one download and one selection. A person checked the finished display and confirmed the whole picture was upright. This observation applies to that installation and frame.
+
+The public integration reads the frame status reported through SwitchBot's cloud. Its automated checks use simulated responses for readiness timeouts, saved-picture recovery and registration safeguards. GitHub Actions cannot verify a physical display. The public package has not had a separate end-to-end hardware test for this change. The retry changes apply only to the [optional original 31.5-inch Wi-Fi library](LIBRARY.md).
 
 ## Real device evidence carried into this beta
 
@@ -57,3 +63,7 @@ The development installation delivered a newly submitted photo on the original 3
 The public port preserves public setup/unload, account regions, multi-frame routing, gallery path confinement and optional bin controls. Python tests cover durable source persistence, slow registration, retries, deadline, restart, lost replies, stale identity, cleanup isolation and gallery behavior. JS tests cover preview/transport orientation, operation-bound progress, historical/current errors, per-frame actions and the SHA-256 LAN fallback. Public packaging has not itself been installed in a second household.
 
 Release checks: 385 Python tests, 13 canvas/layout tests, 11 feedback/error tests and both source-preparation/memory suites. Privacy allowlisting and approved-image metadata checks pass.
+
+## 0.7.3-beta.1 bin schedule repair
+
+Regression coverage includes shifted Monday reminders, no double holiday adjustment, stale or contradictory council data, failed lookup backoff, disabled reminders and overdue restoration priority. The installed household repair was verified after restart against the actual council calendar and Christmas notice; no physical frame transfer changes are included in this release. Public calendar-source configuration is retained separately.

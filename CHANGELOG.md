@@ -3,6 +3,20 @@
 - Add the 7.1-inch AI Art Frame 2 as a selectable Frame 2 size. It has the same 1600x1200 resolution and 960,000-byte buffer as the 13.3-inch and uses the same verified `split` panel layout by default.
 - Add a `panel_layout` option (Configure): `split` (default) or `linear` (plain scanlines), as a fallback if a picture on a 7.1-inch frame ever comes out scrambled.
 
+# 0.7.4-beta.1 — 24 December 2026
+
+- Give frame-status checks up to 65 seconds instead of 20 in the optional upload-first library for the original 31.5-inch Wi-Fi frame. Allow up to three attempts for temporary readiness failures.
+- Add **Retry saved picture** for a verified saved source, a prepared picture awaiting its first registration, or an existing delivery whose album entry still matches. An uncertain registration is never repeated automatically.
+- Keep previous-picture cleanup separate and wait for reported storage and selection before removing an eligible previous picture. Frame 2 Bluetooth delivery is unchanged.
+- After updating, restart Home Assistant and refresh the dashboard to load the new card.
+
+# 0.7.3-beta.1 — 22 December 2026
+
+- Fix bin reminders missed when holiday changes move collection eve away from the configured weekday. Actual blue/black collection dates now control reminders on any weekday; the chosen weekday retains no-collection artwork.
+- Refresh schedules every six hours, at startup when stale, and again at the 16:00 display window; retain 19:30 restoration and restart-safe cleanup.
+- Corroborate Erewash Christmas calendar dates against the official notice without double-shifting already adjusted dates. Missing or conflicting data raises a persistent HA warning and uses bounded retries.
+- Preserve user calendar sources, private configuration, enabled switches, and frame transfer behavior. The optional companion folder needs a manual update alongside HACS.
+
 # 0.7.2-beta.1 — 20 November 2026
 
 - Optional original 31.5-inch Wi-Fi library sends now save the source and return pending before image preparation, registration and delivery waits. A bounded background worker resumes after restart and retries the same registration without creating another album entry.

@@ -17,7 +17,7 @@ from homeassistant.helpers.event import async_track_time_change
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 from custom_components.switchbot_frame_control.protocol import FrameError
-from .schedule import collection_for
+from .schedule_watch import collection_plan, season_year
 
 DOMAIN = 'frame_bin_reminder'
 CONFIG_SCHEMA = vol.Schema({DOMAIN: vol.Schema({
@@ -83,6 +83,12 @@ class Reminder:
             'collection': self.data.get('collection'),
             'collection_date': self.data.get('collection_date'),
             'checked_at': self.data.get('checked_at'),
+            'schedule_error':self.data.get('schedule_error'),
+            'last_schedule_attempt':self.data.get('last_schedule_attempt'),
+            'next_collection_date':self.data.get('next_collection_date'),
+            'next_collection':self.data.get('next_collection'),
+            'schedule_revision':self.data.get('schedule_revision'),
+            'holiday_notice_verified':self.data.get('holiday_notice_verified'),
             'restore_pending': bool(self.data.get('snapshot')),
             'restore_index': self.data.get('snapshot',{}).get('index'),
             'restore_deadline': self.data.get('snapshot',{}).get('deadline'),
@@ -164,26 +170,52 @@ class Reminder:
 
     async def refresh(self, target=None):
         target = target or (dt_util.now().date()+timedelta(days=1))
-        if self.config.get('source','calendar')=='erewash':
-            url='https://www.erewash.gov.uk/bbd-whitespace/one-year-collection-dates-without-christmas'
-            async with self.http.get(url,params={'uprn':self.config['uprn']},timeout=40) as response:
-                response.raise_for_status();payload=await response.json(content_type=None)
-            result=collection_for(payload,target)
-        else:
-            from .schedule import collection_from_events
-            entity=self.config['calendar_entity']
-            current=self.hass.states.get(entity)
-            if current is None or current.state in ('unknown','unavailable'):
-                raise ValueError('Collection calendar is unavailable; no bin picture was guessed')
-            start=dt_util.start_of_local_day(dt_util.now()).replace(year=target.year,month=target.month,day=target.day)
-            response=await self.hass.services.async_call('calendar','get_events',
-                {'entity_id':entity,'start_date_time':start.isoformat(),'end_date_time':(start+timedelta(days=1)).isoformat()},blocking=True,return_response=True)
-            events=response.get(entity,{}).get('events') if isinstance(response,dict) else None
-            result=collection_from_events(events,self.config.get('blue_keywords',['blue','recycling']),self.config.get('black_keywords',['black','general waste','domestic waste']))
-        self.data.update(collection=result, collection_date=target.isoformat(), checked_at=dt_util.now().isoformat())
+        now = dt_util.now()
+        self.data['last_schedule_attempt'] = now.isoformat()
+        try:
+            if self.config.get('source','calendar')=='erewash':
+                url = 'https://www.erewash.gov.uk/bbd-whitespace/one-year-collection-dates-without-christmas'
+                async with self.http.get(url, params={'uprn':self.config['uprn']}, timeout=40) as response:
+                    response.raise_for_status()
+                    payload = await response.json(content_type=None)
+                year = season_year(target)
+                notice = None
+                if year is not None:
+                    url = f'https://www.erewash.gov.uk/bins-and-recycling/christmas-{year}/christmas-and-new-year-{year}-bin-collections'
+                    async with self.http.get(url, timeout=40) as response:
+                        response.raise_for_status()
+                        notice = await response.text()
+                        if len(notice)>1000000:raise ValueError('Council notice exceeds expected size')
+                plan = collection_plan(payload,target,notice)
+            else:
+                from .schedule import collection_from_events
+                entity=self.config['calendar_entity']
+                current=self.hass.states.get(entity)
+                if current is None or current.state in ('unknown','unavailable'):
+                    raise ValueError('Collection calendar is unavailable; no bin picture was guessed')
+                start=dt_util.start_of_local_day(dt_util.now()).replace(year=target.year,month=target.month,day=target.day)
+                response=await self.hass.services.async_call('calendar','get_events',
+                    {'entity_id':entity,'start_date_time':start.isoformat(),'end_date_time':(start+timedelta(days=1)).isoformat()},blocking=True,return_response=True)
+                events=response.get(entity,{}).get('events') if isinstance(response,dict) else None
+                result=collection_from_events(events,self.config.get('blue_keywords',['blue','recycling']),self.config.get('black_keywords',['black','general waste','domestic waste']))
+                plan={'collection':result,'collection_date':target.isoformat(),
+                      'next_collection_date':target.isoformat() if result!='none' else None,
+                      'next_collection':result if result!='none' else None,'holiday_notice_verified':False}
+        except Exception as error:
+            message = str(error) if isinstance(error,ValueError) else type(error).__name__
+            self.data['schedule_error'] = 'Bin schedule could not be verified: '+message
+            await self.save()
+            from homeassistant.components.persistent_notification import async_create
+            async_create(self.hass,self.data['schedule_error']+' Check the council collection dates; do not rely on the frame.',
+                         'Bin collection schedule needs attention',DOMAIN+'_schedule')
+            raise HomeAssistantError(self.data['schedule_error']) from None
+        self.data.update(plan,checked_at=now.isoformat(),schedule_error=None,
+                         schedule_revision='daily-dated-calendar-20261222')
         await self.save()
+        from homeassistant.components.persistent_notification import async_dismiss
+        async_dismiss(self.hass,DOMAIN+'_schedule')
         self.publish('schedule_checked')
-        return result
+        return plan['collection']
 
     async def put_assets(self, names, kind):
         assets = await self.hass.async_add_executor_job(self.read_artwork,kind)
@@ -254,9 +286,10 @@ class Reminder:
                 raise HomeAssistantError('Original-frame bin delivery requires Wi-Fi/cloud mode')
             now = dt_util.now()
             if kind is None:
-                if now.weekday() != self.config.get('reminder_weekday',1) or not (16 <= now.hour < 20) or (now.hour == 19 and now.minute >= 30):
-                    raise HomeAssistantError('Scheduled bin display is outside the configured reminder day 16:00–19:30')
+                if not (16 <= now.hour < 20) or (now.hour == 19 and now.minute >= 30):
+                    raise HomeAssistantError('Scheduled bin display is outside 16:00–19:30')
                 kind = await self.refresh(now.date()+timedelta(days=1))
+                if kind=='none' and now.weekday()!=self.config.get('reminder_weekday',1):return
             if kind not in ('blue','black','none'):
                 raise HomeAssistantError('Unknown bin artwork')
             if not self.data.get('snapshot'):
@@ -375,15 +408,30 @@ class Reminder:
             raise HomeAssistantError(message) from None
 
     async def tick(self, now):
-        if self.lock.locked():
-            return
+        if self.lock.locked():return
         snapshot = self.data.get('snapshot')
         if snapshot and (snapshot.get('restore_requested') or now >= dt_util.parse_datetime(snapshot['deadline'])):
             await self.run('restore')
-        elif (self.data.get('enabled',self.config.get('enabled',False)) and now.weekday()==self.config.get('reminder_weekday',1)
-              and 16*60 <= now.hour*60+now.minute < 19*60+30
-              and self.data.get('last_display_window') != now.date().isoformat()
-              and (not snapshot or (not snapshot.get('test') and now.minute%5==0))):
+            return
+        if not self.data.get('enabled',self.config.get('enabled',False)):return
+        target=(now.date()+timedelta(days=1)).isoformat()
+        checked=dt_util.parse_datetime(self.data.get('checked_at',''))
+        window=16*60 <= now.hour*60+now.minute < 19*60+30
+        stale=(checked is None or checked>now or now-checked>=timedelta(hours=6)
+               or self.data.get('collection_date')!=target or self.data.get('schedule_error')
+               or (window and checked<now.replace(hour=16,minute=0,second=0,microsecond=0)))
+        if stale:
+            if now<getattr(self,'_next_schedule_attempt',now):return
+            self._next_schedule_attempt=now+timedelta(minutes=15)
+            try:await self.run('refresh')
+            except HomeAssistantError:return
+        due=(self.data.get('collection') in ('blue','black') or now.weekday()==self.config.get('reminder_weekday',1))
+        if (window and due and self.data.get('collection_date')==target
+                and not self.data.get('schedule_error')
+                and self.data.get('last_display_window')!=now.date().isoformat()
+                and (not snapshot or (not snapshot.get('test') and now.minute%5==0))
+                and now>=getattr(self,'_next_show_attempt',now)):
+            self._next_show_attempt=now+timedelta(minutes=5)
             await self.run('show')
 
 async def async_setup(hass, config):

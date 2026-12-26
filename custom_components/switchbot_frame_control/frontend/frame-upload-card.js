@@ -1,4 +1,4 @@
-// Release 20261120-stale-error: generic failures scoped to frame/session action; historical diagnostics collapsed.
+// Keep retry actions scoped to the destination and the saved delivery that failed.
 class FrameUploadCard extends HTMLElement {
   setConfig(config) { this.config=config; this.render(); }
   set hass(hass) { this._hass=hass; if(!this.shadowRoot)this.render(); this.updateStatus(); if(!this.frames&&!this.loadingFrames&&!this.framesFailed)this.loadFrames(); if(!this.galleryLoaded&&!this.galleryLoading)this.loadGallery(); }
@@ -16,7 +16,7 @@ class FrameUploadCard extends HTMLElement {
       <div class="layout"><label for="orientation">Frame orientation</label><select id="orientation" aria-label="Frame orientation"><option value="landscape">Landscape — horizontal</option><option value="portrait">Portrait — vertical</option></select></div><details><summary>Advanced: frame mounting calibration</summary><p>Saved for this frame, not a photo edit. Changes affect transport only; the preview stays in photo orientation.</p><button class="flip" aria-pressed="false">Mounting correction: 180°</button></details><p class="orientation-note">Choose how the frame is standing. The preview shows the photo centre crop before hardware mounting correction.</p><img alt="Selected artwork preview"><button class="send" disabled>Send to frame</button>
       <div class="override-confirm" hidden role="alert"><p>The baby sleep picture is active. Replace it with this picture? The automation resumes when the waterfall switch changes again or you press Show baby asleep picture.</p><button class="override-cancel">Cancel</button> <button class="override-send">Send anyway</button></div>
       <div class="replace-confirm" hidden role="alert"><p class="replace-details"></p><button class="replace-cancel">Keep existing pictures</button> <button class="replace-send">Replace oldest and send</button></div><p role="status" aria-live="polite" class="result"></p><p class="status"></p><button class="repair">Reconnect after reset</button> <button class="archive" hidden>Download last replaced picture</button><p class="repair-result" role="status" aria-live="polite"></p><p class="backup-download" hidden><a class="save-backup">Save backup JPEG</a></p><section class="bin-controls" hidden><h3>Bin-day reminders</h3><button class="bin-toggle" aria-pressed="false">Enable bin reminders</button><p class="bin-status" role="status" aria-live="polite"></p></section><details class="gallery-section"><summary>Home Assistant artwork gallery — expand</summary><p>Saved privately in Home Assistant. Choose artwork below, then press Send to frame. Automations can use each artwork ID.</p><label for="gallery-name">Artwork name</label><input id="gallery-name" type="text" maxlength="100" placeholder="Give this picture a name"><button class="gallery-save">Save current picture to gallery</button> <button class="gallery-refresh">Refresh gallery</button><button class="gallery-import">Add bin artwork</button><p class="gallery-status" role="status" aria-live="polite"></p><div class="gallery-items" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:12px"></div><p class="gallery-undo" hidden><button class="gallery-restore">Undo last deletion</button></p></details></div></ha-card>`;
-    this.shadowRoot.querySelector('.result').insertAdjacentHTML('beforebegin','<div class="send-progress-wrap" hidden><div class="send-progress" role="progressbar" aria-label="Image delivery" aria-valuemin="0" aria-valuemax="100"><div class="send-progress-fill"></div></div><span class="send-check" aria-hidden="true" hidden>✓</span><span class="progress-sr" role="status" aria-live="polite"></span></div><p class="send-error" role="alert"></p>');
+    this.shadowRoot.querySelector('.result').insertAdjacentHTML('beforebegin','<div class="send-progress-wrap" hidden><div class="send-progress" role="progressbar" aria-label="Image delivery" aria-valuemin="0" aria-valuemax="100"><div class="send-progress-fill"></div></div><span class="send-check" aria-hidden="true" hidden>✓</span><span class="progress-sr" role="status" aria-live="polite"></span></div><p class="send-error" role="alert"></p><button class="retry-delivery" hidden>Retry saved picture</button>');
     this.shadowRoot.querySelector('.status').insertAdjacentHTML('afterend','<p class="cleanup-error" role="alert"></p>');
     this.shadowRoot.querySelector('.status').setAttribute('role','alert');
     this.shadowRoot.querySelector('.status').insertAdjacentHTML('afterend','<details class="previous-operation" hidden><summary>Previous operation — diagnostics</summary><p class="previous-operation-details"></p></details>');
@@ -251,6 +251,7 @@ class FrameUploadCard extends HTMLElement {
     if(!this.shadowRoot||!this._hass)return;
     this.observeFrameActions();
     const frame=this.frames?.find(f=>f.id===this.selectedFrame);
+    this.shadowRoot.querySelector('.send').textContent=frame?'Send to '+frame.name:'Send to frame';
     this.shadowRoot.querySelector('.notification-controls').hidden=!frame;
     this.shadowRoot.querySelector('.show-baby').hidden=!frame?.notification_configured;
     const bin=this._hass.states?.['sensor.frame_bin_reminder_'+this.selectedFrame];
@@ -276,10 +277,17 @@ class FrameUploadCard extends HTMLElement {
     this.renderSendFeedback(frame,state);
     this.shadowRoot.querySelector('.cleanup-error').textContent=state?.attributes?.library_cleanup_error?'Previous-image cleanup: '+state.attributes.library_cleanup_error:'';
     const action=this.frameActions?.get(this.selectedFrame);
-    this.shadowRoot.querySelector('.status').textContent=action?.error?`${action.label}: ${action.directError?'':'Backend failure observed after this action (causality unconfirmed). '}${action.error}`:'';
+    this.shadowRoot.querySelector('.status').textContent=this.frameActionError(this.selectedFrame);
     const historical=state?.attributes?.error&&!action?.backendError;
     this.shadowRoot.querySelector('.previous-operation').hidden=!historical;
     this.shadowRoot.querySelector('.previous-operation-details').textContent=historical?`Previous operation. State last updated: ${state.last_updated||'timestamp unavailable'} (not a confirmed failure time). ${state.attributes.last_action||'Action not recorded'}. ${state.attributes.error}`:'';
+  }
+  frameActionError(frameId){
+    const action=this.frameActions?.get(frameId),send=this.sendFeedback?.get(frameId);
+    if(!action?.error)return '';
+    const different=action.backendError&&action.backendError!==action.error;
+    if(send?.action===action&&send.error===action.error&&action.directError&&!different)return '';
+    return `${action.label}: ${action.directError&&!different?'':'Backend failure observed after this action (causality unconfirmed). '}${different?action.backendError:action.error}`;
   }
   failureIdentity(state){
     return JSON.stringify([state?.state,state?.attributes?.error]);
@@ -310,6 +318,8 @@ class FrameUploadCard extends HTMLElement {
     }
   }
   clearSendFeedback(){
+    const priorAction=this.sendFeedback?.get(this.selectedFrame)?.action;
+    if(priorAction&&priorAction===this.frameActions?.get(this.selectedFrame))this.frameActions.delete(this.selectedFrame);
     this.sendFeedback??=new Map();this.sendFeedback.delete(this.selectedFrame);
     this.ignoredCompleted??=new Map();
     const frame=this.frames?.find(f=>f.id===this.selectedFrame);
@@ -317,16 +327,21 @@ class FrameUploadCard extends HTMLElement {
     this.shadowRoot.querySelector('.result').textContent='';this.updateStatus();
   }
   beginSendFeedback(frame,transport){
-    this.beginFrameAction(frame.id,'Send picture');
+    const action=this.beginFrameAction(frame.id,'Send picture');
     this.sendFeedback??=new Map();
     const state=this._hass.states?.[frame.status_entity];
-    const operation={transport,submitting:true,phase:'preparing_source',baseline:state,baselineStamp:state?.last_updated};
+    const operation={action,transport,submitting:true,phase:'preparing_source',baseline:state,baselineStamp:state?.last_updated};
     this.sendFeedback.set(frame.id,operation);return operation;
   }
   sendProgressModel(frame,state){
     if(!frame)return {kind:'idle'};
     let op=this.sendFeedback?.get(frame.id);const tx=state?.attributes?.library_transaction;
-    const fresh=op&&state!==op.baseline&&(state?.last_updated!==op.baselineStamp||!op.baselineStamp);
+    const fresh=op&&state!==op.baseline&&(!op.baselineStamp||Date.parse(state?.last_updated)>Date.parse(op.baselineStamp));
+    if(op?.retry&&!op.submitting&&fresh&&tx?.operation_id&&tx.operation_id!==op.id){
+      // A newer request took over. Never report its success as this retry's.
+      this.sendFeedback.delete(frame.id);op=null;
+      if(tx.stage==='complete'){this.ignoredCompleted??=new Map();this.ignoredCompleted.set(frame.id,tx.operation_id);}
+    }
     if(op&&!op.submitting&&(op.verified||op.observedComplete)&&fresh){
       if(state?.state==='uploading')return {kind:'pending',label:'A new image operation is starting; waiting for its identity'};
       if(tx?.operation_id!==op.id&&['prepared','registering','registered','awaiting_delivery'].includes(tx?.stage)){
@@ -344,13 +359,13 @@ class FrameUploadCard extends HTMLElement {
     }
     if(!tx?.operation_id)return {kind:'idle'};
     if(['uploading','delivery_pending'].includes(state?.state)&&tx.stage==='complete')return {kind:'pending',label:'Waiting for the new operation identity; delivery not verified'};
-    if(['delivery_error','delivery_exhausted'].includes(tx.stage))return {kind:'error',error:(tx.error||'Delivery stopped')+'. Do not upload a duplicate; inspect the existing operation.'};
+    if(['delivery_error','delivery_exhausted'].includes(tx.stage))return {kind:'error',error:tx.error||'Delivery stopped'};
     if(['complete','confirmed','device_release','device_absent','cloud_delete','cloud_sync','awaiting_absence'].includes(tx.stage)&&Number.isInteger(tx.new_index)){
       if(!op&&this.ignoredCompleted?.get(frame.id)===tx.operation_id)return {kind:'idle'};
       if(op)op.observedComplete=true;
       return {kind:'complete',label:'Current operation verified stored and selected; physical display not inspected'};
     }
-    const labels={source_saved:'Exact source saved',preparing_source:'Preparing saved picture',ready:'Delivery queued',registering:'Registering picture in cloud',wake_settling:'Waking frame and allowing it to settle',waiting_storage:'Waiting for device storage',waiting_selection:'Waiting for device selection'};
+    const labels={source_saved:'Exact source saved',preparing_source:'Preparing saved picture',retrying_frame_read:'Retrying frame status',ready:'Delivery queued',registering:'Registering picture in cloud',wake_settling:'Waking frame and allowing it to settle',waiting_storage:'Waiting for device storage',waiting_selection:'Waiting for device selection'};
     const d=tx.delivery||{};
     return {kind:'pending',label:(labels[d.phase]||'Delivery pending')+`; download attempts ${d.download_attempts||0}, selection attempts ${d.selection_attempts||0}; percentage unknown`};
   }
@@ -363,7 +378,42 @@ class FrameUploadCard extends HTMLElement {
     if(complete)bar.setAttribute('aria-valuenow','100');else bar.removeAttribute('aria-valuenow');
     this.shadowRoot.querySelector('.send-check').hidden=!complete;
     this.shadowRoot.querySelector('.progress-sr').textContent=model.label||'';
-    this.shadowRoot.querySelector('.send-error').textContent=model.kind==='error'?model.error:'';
+    const retry=this.shadowRoot.querySelector('.retry-delivery'),tx=state?.attributes?.library_transaction;
+    const op=this.sendFeedback?.get(frame?.id),frameId=frame?.id,operationId=tx?.operation_id;
+    retry.hidden=model.kind!=='error'||!this.canRetryDelivery(tx)||!!(op&&op.id!==operationId);
+    retry.disabled=retry.hidden||!!this.retryingDelivery||!!this.uploadTransport;
+    retry.onclick=retry.hidden?null:()=>this.retryDelivery(frameId,operationId);
+    let message=model.kind==='error'?model.error:'';
+    if(!retry.hidden)message+=' Press “Retry saved picture” to resume this upload.';
+    else if(message&&(tx?.requires_reconciliation||tx?.registration_observation_only)){
+      message+=' Check the existing delivery before sending again.';
+    }
+    this.shadowRoot.querySelector('.send-error').textContent=message;
+  }
+  canRetryDelivery(tx){
+    if(!tx?.operation_id||tx.requires_reconciliation||tx.registration_observation_only
+        ||!['delivery_error','delivery_exhausted'].includes(tx.stage))return false;
+    if(tx.new_index==null)return tx.retryable_source===true;
+    // Legacy controllers without either flag cannot resume a stopped delivery.
+    return (tx.retry_identity_supported===true||tx.requires_reconciliation===false)
+      &&Number.isInteger(tx.new_index)&&tx.new_index>0&&tx.new_index<=255&&!!tx.new_gallery_id;
+  }
+  async retryDelivery(frameId=this.selectedFrame,operationId){
+    if(this.retryingDelivery||this.uploadTransport||frameId!==this.selectedFrame)return;
+    const frame=this.frames?.find(f=>f.id===this.selectedFrame);
+    const state=this._hass?.states?.[frame?.status_entity],tx=state?.attributes?.library_transaction;
+    const previous=this.sendFeedback?.get(frameId);
+    if(!frame||!this.canRetryDelivery(tx)||(operationId!==undefined&&tx.operation_id!==operationId)
+        ||(previous&&previous.id!==tx.operation_id)||this.sendProgressModel(frame,state).kind!=='error')return;
+    this.retryingDelivery=true;
+    const op=this.beginSendFeedback(frame,'wifi');op.id=tx.operation_id;op.serverBound=true;op.retry=true;op.phase='submitting';
+    this.updateStatus();
+    try{
+      const data={frame_id:frame.id};
+      if(tx.retry_identity_supported===true)data.expected_operation_id=tx.operation_id;
+      await this._hass.callService('switchbot_frame_control','resume_library_delivery',data);
+    }catch(error){op.error=error.body?.error||error.body?.message||error.message||'Could not retry the saved picture.';}
+    finally{op.submitting=false;this.retryingDelivery=false;this.updateStatus();}
   }
   async sourceFingerprint(encoded){
     const bytes=Uint8Array.from(atob(encoded),c=>c.charCodeAt(0));
@@ -426,7 +476,7 @@ class FrameUploadCard extends HTMLElement {
     finally{clearInterval(progress);button.disabled=false;button.textContent='Generate picture';button.removeAttribute('aria-busy');}
   }
   async send(confirmed=false,replaceIndex=null){
-    if(this.uploadTransport)return;
+    if(this.uploadTransport||this.retryingDelivery)return;
     const file=this.shadowRoot.querySelector('input').files[0];
     if(!file&&!this.generatedData){this.clearSendFeedback();this.shadowRoot.querySelector('.result').textContent='Choose a picture or generate one before sending.';return;}
     const result=this.shadowRoot.querySelector('.result'),button=this.shadowRoot.querySelector('.send');
@@ -446,18 +496,23 @@ class FrameUploadCard extends HTMLElement {
       const layout=await this.syncLayout(destination.id),source=this.sourceURL;
       if(this.selectedFrame!==destination.id)throw new Error('Destination changed while preparing the picture; send again.');
       const prepared=await this.preparePicture();
-      if(this.sourceURL!==source||this.selectedFrame!==destination.id)throw new Error('Picture or destination changed while preparing; send again.');
+      if(this.sourceURL!==source||this.selectedFrame!==destination.id)throw new Error('Picture or destination changed while preparing. Send again.');
       const data=prepared.transport.toDataURL('image/jpeg',0.92).split(',')[1];
       operation.fingerprint=await this.sourceFingerprint(data);operation.id=operation.fingerprint;
       prepared.transport.width=prepared.transport.height=0;prepared.preview.width=prepared.preview.height=0;
+      if(this.sourceURL!==source||this.selectedFrame!==destination.id)throw new Error('Picture or destination changed while preparing. Send again.');
       operation.phase='submitting';this.updateStatus();
       const response=await this._hass.callApi('POST','switchbot_frame_control/upload',{image:data,layout,override_baby:override,frame_id:destination.id,...(replaceIndex!==null?{replace_index:replaceIndex}:{})});
       operation.serverBound=!!response.delivery?.operation_id;operation.verified=response.local_storage_verified===true;
       if(operation.serverBound&&response.delivery.operation_id!==operation.fingerprint){operation.verified=false;throw new Error('Controller operation identity did not match this picture. Inspect delivery before retrying.');}
-      if(response.delivery&&['delivery_error','delivery_exhausted'].includes(response.delivery.stage))operation.error=response.delivery.error||'Delivery stopped; inspect the existing operation.';
-      else if(!operation.verified&&!response.pending&&!response.accepted)operation.error='Delivery was not confirmed. Inspect the controller before sending again.';
+      if(response.error||response.accepted===false||['delivery_error','delivery_exhausted'].includes(response.delivery?.stage)){
+        operation.verified=false;operation.error=response.delivery?.error||response.error||'Delivery stopped. Check the frame status.';
+      }else if(!operation.verified&&!response.pending&&(!response.accepted||response.pending===false)){
+        operation.error='Delivery was not confirmed. Check the frame status before sending again.';
+      }
     }catch(error){
-      operation.error=error.body?.error||error.message||'Could not send the picture. Check the controller status before retrying.';
+      operation.error=error.body?.error||error.body?.message||error.message||'Could not send the picture. Check the controller status before retrying.';
+      this.failFrameAction(operation.action,operation.error);
       const candidate=error.body?.replacement;
       if(candidate&&Number.isInteger(candidate.index)){
         this.replacement={...candidate,frame:destination.id,source:this.sourceURL,orientation:this.shadowRoot.querySelector('#orientation').value,flipped:!!this.flipped};
