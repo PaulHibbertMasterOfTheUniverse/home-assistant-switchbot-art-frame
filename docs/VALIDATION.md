@@ -1,5 +1,11 @@
 # Release validation
 
+## Unreleased original-frame Bluetooth download request
+
+An original 13.3-inch portrait frame reporting firmware 1.5, without a SwitchBot hub, was tested in Prefer Bluetooth mode on Home Assistant 2026.12.4. One generated picture that had been deleted from the SwitchBot album was registered again, requested over Bluetooth and downloaded through the frame's own Wi-Fi. The frame reported 0%, 38% and 78%, one Bluetooth error was recovered without a second request, and the frame confirmed storage and selection about 50 seconds after sending. The owner confirmed that it worked. Before this change, two sends in the same mode ended with "Bluetooth did not confirm its download".
+
+This is one picture on one frame. The 7.3 and 31.5-inch originals, notification pictures and other firmware were not physically tested with this change; those paths have simulated tests only.
+
 ## 0.7.4-beta.1 saved Wi-Fi uploads
 
 On a related development installation, an original 31.5-inch Wi-Fi frame reported the saved picture stored and selected after one download and one selection. A person checked the finished display and confirmed the whole picture was upright. This observation applies to that installation and frame.
