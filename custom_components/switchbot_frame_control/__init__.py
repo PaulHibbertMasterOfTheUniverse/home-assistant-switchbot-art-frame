@@ -308,6 +308,12 @@ class Manager:
         # additional cloud entry merely because the response was lost.
         digest=hashlib.sha256(content).hexdigest()
         ledger=self.data.setdefault('cloud_art_uploads',{})
+        # An original frame asked for an id its album no longer holds only reports a
+        # failed download. Register again if the picture was deleted in the app.
+        if (digest in ledger and self.config.get('model')=='frame1' and not self.data.get('library_mode')
+                and not self.data.get('pending_replacement') and self.connection_mode()!='local'
+                and ledger[digest] not in {i.get('imageIndex') for i in await self.client.catalogue()}):
+            del ledger[digest];await self.save()
         if digest in ledger:
             index=self.check_index(ledger[digest]);await Replacement(self).complete(digest,index);return index
         if self.data.get('pending_cloud_registration'):
@@ -401,12 +407,12 @@ class Manager:
                             self.data['last_download_wait']=seen[-24:];await self.save()
                         if state==1:
                             started=started or bool(requests);quiet=time.monotonic()
-                            self.last_action='Frame is downloading the picture over its own Wi-Fi'+(f': {percent}%' if percent is not None else '')
+                            self.last_action='Frame is downloading the picture over its own Wi-Fi'+(f': {percent}%' if percent is not None and percent<100 else '')
                             self.publish('waiting_for_frame')
                         elif not requests or (started and state==3) or time.monotonic()-quiet>15:
                             # Before it starts, a failed state may be left over from an earlier try.
                             if started or requests==2:
-                                problem=f'Frame did not finish downloading the picture (state {state}, {percent}%). Check its Wi-Fi; retry reuses the same cloud entry'
+                                problem=f'Frame did not finish downloading the picture (state {state}). Check its Wi-Fi and that the picture is still in its SwitchBot album, then retry'
                                 break
                             if len(await frame.listed())>=10:
                                 problem='This frame already has ten stored pictures. Delete one, then retry; nothing has been removed yet'
@@ -416,7 +422,7 @@ class Manager:
                             requests+=1;quiet=time.monotonic()
                             await frame.request_download(index)
                         if time.monotonic()>deadline:
-                            problem=f'Frame was still not finished after four minutes (state {state}, {percent}%). Retry reuses the same cloud entry'
+                            problem=f'Frame was still not finished after four minutes (state {state}). Retry reuses the same cloud entry'
                             break
                         await asyncio.sleep(2)
             except Exception as error:

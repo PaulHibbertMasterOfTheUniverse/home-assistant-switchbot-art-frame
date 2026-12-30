@@ -2,6 +2,7 @@
 
 - Original frames in **Prefer Bluetooth** mode now receive the download request over Bluetooth instead of through SwitchBot's cloud, so new pictures no longer depend on the cloud reaching the frame. The frame still downloads over its own Wi-Fi. Progress is read from the frame, and delivery is confirmed from its stored pictures.
 - Tolerate Bluetooth dropping during the download, retry once only when the download never started, and report the frame's own state on failure. Sending the same picture again selects it without another download if it has already arrived.
+- Register an original-frame picture again if it was deleted from the SwitchBot album, instead of repeatedly asking the frame for an id that no longer exists.
 - Accept an original-frame picture list containing an empty or repeated entry.
 - The cloud request is still used when Bluetooth is unreachable and in Wi-Fi-only mode. Frame 2 delivery is unchanged.
 

@@ -1,5 +1,5 @@
 """Original-frame downloads requested over Bluetooth, against a simulated frame."""
-import types,unittest
+import sys,types,unittest
 from unittest.mock import AsyncMock,patch
 from test_controller import manager,FrameError
 from test_original_ble import OriginalFrame
@@ -103,6 +103,24 @@ class Tests(unittest.IsolatedAsyncioTestCase):
   m.read_local_baby=AsyncMock(return_value=picture())
   import hashlib;m.data['cloud_art_uploads']={hashlib.sha256(picture()).hexdigest():75}
   await m.reconcile();self.assertEqual(m.data['baby_indices'],[75]);self.assertEqual(d.shown,75);self.assertEqual(m.status,'baby_selected')
+ def remembered(self,album):
+  import hashlib
+  m=manager();m.config['model']='frame1';m.data['connection_mode']='hybrid'
+  m.data['cloud_art_uploads']={hashlib.sha256(picture()).hexdigest():75}
+  m.client.catalogue=AsyncMock(return_value=[{'imageIndex':i} for i in album]);m.client.reported_state=AsyncMock(return_value={})
+  m.client.upload_assets=AsyncMock(return_value=['main.jpg','thumb.jpg','data.bin']);m.client.register_image=AsyncMock(return_value=76)
+  m.local_connection=AsyncMock(side_effect=FrameError('not reachable'))
+  return m
+ async def test_picture_deleted_from_the_album_is_registered_again(self):
+  m=self.remembered([7,8])
+  package=types.ModuleType('frame_test');package.__path__=[]
+  native=types.ModuleType('frame_test.native_image');native.cloud_assets=lambda *args:(b'',b'',b'')
+  scope=type(m).cloud_art.__globals__
+  with patch.dict(sys.modules,{'frame_test':package,'frame_test.native_image':native}),patch.dict(scope,{'__name__':'frame_test','__package__':'frame_test'}):
+   self.assertEqual(await m.cloud_art(picture()),76)
+  m.client.register_image.assert_awaited_once();self.assertEqual(list(m.data['cloud_art_uploads'].values()),[76])
+ async def test_picture_still_in_the_album_is_not_registered_again(self):
+  m=self.remembered([7,75]);self.assertEqual(await m.cloud_art(picture()),75);m.client.upload_assets.assert_not_awaited()
  async def test_repeated_or_empty_catalogue_entries_are_not_extra_pictures(self):
   frame=Device([92,206,206,0]).connection()
   self.assertEqual(await frame.indices(),[92,206]);self.assertEqual(len(await frame.listed()),4)
