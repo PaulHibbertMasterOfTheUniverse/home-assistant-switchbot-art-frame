@@ -308,6 +308,12 @@ class Manager:
         # additional cloud entry merely because the response was lost.
         digest=hashlib.sha256(content).hexdigest()
         ledger=self.data.setdefault('cloud_art_uploads',{})
+        # An original frame asked for an id its album no longer holds only reports a
+        # failed download. Register again if the picture was deleted in the app.
+        if (digest in ledger and self.config.get('model')=='frame1' and not self.data.get('library_mode')
+                and not self.data.get('pending_replacement') and self.connection_mode()!='local'
+                and ledger[digest] not in {i.get('imageIndex') for i in await self.client.catalogue()}):
+            del ledger[digest];await self.save()
         if digest in ledger:
             index=self.check_index(ledger[digest]);await Replacement(self).complete(digest,index);return index
         if self.data.get('pending_cloud_registration'):
@@ -324,7 +330,7 @@ class Manager:
             # Check device capacity locally when available; check the cloud album below too.
             count=None
             try:
-                async with await self.local_connection() as frame:count=len(await frame.indices())
+                async with await self.local_connection() as frame:count=len(await frame.listed())
             except (FrameError,RuntimeError,asyncio.TimeoutError):pass
             if count is not None and count>=10:
                 error=FrameError('This frame already has ten stored pictures. You can replace its oldest artwork; nothing has been removed yet')
@@ -374,11 +380,75 @@ class Manager:
         await Replacement(self).complete(digest,index)
         return index
 
+    async def bluetooth_download(self,index):
+        """Have an original frame fetch a registered picture, then select it.
+
+        Returns False only when no download request was sent, so the caller can
+        safely use the cloud request instead. The frame can drop Bluetooth while
+        it uses Wi-Fi, so lost connections are waited out. The request is sent
+        again once, and only if the frame never reported a download in progress.
+        """
+        if not self.local_key:return False
+        deadline=time.monotonic()+240;requests=0;failures=0;started=False;quiet=0;seen=[]
+        while True:
+            problem=None
+            try:
+                async with await self.local_connection() as frame:
+                    while problem is None:
+                        # Stored pictures, not the status reply, prove delivery. This
+                        # also recovers a picture that arrived after an earlier error.
+                        if index in await frame.indices():
+                            await frame.show(index)
+                            if self.mode_matches(await frame.mode_info(),index):return True
+                            problem='Frame did not confirm the selected picture';break
+                        state,percent=await frame.download_status()
+                        if not seen or seen[-1]['state']!=state:
+                            seen.append({'attempt':requests,'state':state,'percent':percent})
+                            self.data['last_download_wait']=seen[-24:];await self.save()
+                        if state==1:
+                            started=started or bool(requests);quiet=time.monotonic()
+                            self.last_action='Frame is downloading the picture over its own Wi-Fi'+(f': {percent}%' if percent is not None and percent<100 else '')
+                            self.publish('waiting_for_frame')
+                        elif not requests or (started and state==3) or time.monotonic()-quiet>15:
+                            # Before it starts, a failed state may be left over from an earlier try.
+                            if started or requests==2:
+                                problem=f'Frame did not finish downloading the picture (state {state}). Check its Wi-Fi and that the picture is still in its SwitchBot album, then retry'
+                                break
+                            if len(await frame.listed())>=10:
+                                problem='This frame already has ten stored pictures. Delete one, then retry; nothing has been removed yet'
+                                break
+                            if requests:await asyncio.sleep(5)
+                            self.last_action='Asking the frame over Bluetooth to download the picture';self.publish('waiting_for_frame')
+                            requests+=1;quiet=time.monotonic()
+                            await frame.request_download(index)
+                        if time.monotonic()>deadline:
+                            problem=f'Frame was still not finished after four minutes (state {state}). Retry reuses the same cloud entry'
+                            break
+                        await asyncio.sleep(2)
+            except Exception as error:
+                # Includes Bluetooth library errors, which are not RuntimeErrors.
+                if problem is None:
+                    failures+=1;quiet=time.monotonic()
+                    seen.append({'attempt':requests,'state':None,'error':type(error).__name__})
+                    self.data['last_download_wait']=seen[-24:]
+                    if not requests and failures>=3:return False
+                    if time.monotonic()>deadline:
+                        problem='Lost Bluetooth contact with the frame after asking it to download. Wait a few minutes, then retry; it reuses the same cloud entry'
+            if problem:raise FrameError(problem)
+            await asyncio.sleep(5)
+
     async def deliver_cloud_art(self,content):
         index=await self.cloud_art(content)
         reserved=set(self.data.get('local_art_uploads',{}).values())|set(self.data.get('baby_indices',[]))
         if self.config.get('model','frame2')=='frame2' and index in reserved:
             raise FrameError('Cloud image ID overlaps a reserved local picture; download stopped to protect existing artwork')
+        # An original frame without a hub may never receive the cloud's download
+        # request. Ask it over Bluetooth whenever Bluetooth is allowed and reachable.
+        if self.config.get('model')=='frame1' and self.connection_mode()!='wifi' and await self.bluetooth_download(index):
+            self.last_transport='Bluetooth request / Wi-Fi download';self.last_storage_verified=True
+            self.last_action='Wi-Fi image download confirmed and selected over Bluetooth';self.publish('art_selected')
+            return {'sent':True,'accepted':True,'local_storage_verified':True,'display_verified':False,
+                    'cloud_storage_reported':False,'transport':self.last_transport,'cloud_upload':True}
         await self.client.download(index,self.config.get('model','frame2'))
         self.last_transport='SwitchBot cloud / Wi-Fi';self.last_storage_verified=False
         # Wi-Fi-only mode must not use Bluetooth even for verification.

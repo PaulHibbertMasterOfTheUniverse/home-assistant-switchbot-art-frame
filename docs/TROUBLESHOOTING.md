@@ -12,7 +12,13 @@ The frame must be paired with the selected SwitchBot account. Supported identifi
 
 Check HA's Bluetooth integration, connectable range and active connection capacity. A passive scanner or advertisement forwarder cannot carry the image stream. An actively connecting ESPHome Bluetooth proxy may be suitable, but image-transfer performance must be tested with that hardware. Generic Shelly BLE advertisement forwarding is not a guaranteed substitute. Keep the phone app disconnected while testing HA.
 
-Bluetooth-only never silently uploads through SwitchBot. An original frame cannot accept a new local picture through the currently established protocol; use Wi-Fi mode if you want new uploads on that generation.
+Bluetooth-only never silently uploads through SwitchBot. An original frame cannot accept a new local picture through the currently established protocol; use **Prefer Bluetooth** or Wi-Fi mode if you want new uploads on that generation.
+
+## Original frame never downloads a new picture
+
+The picture appears in the SwitchBot album but not on the frame. Accepting an upload only means SwitchBot has the picture; the frame still has to be told to fetch it. Without a SwitchBot hub, a request sent through the cloud may never reach the frame. Choose **Prefer Bluetooth**: when the frame is reachable, HA asks it over Bluetooth to download the picture through the frame's own Wi-Fi. Wi-Fi-only mode never uses Bluetooth and still relies on the cloud request.
+
+Close the SwitchBot app first, because it can hold the frame's Bluetooth connection. If sending fails, the `download_wait` attribute of the frame's status sensor lists the states the frame reported: 0 idle, 1 downloading, 2 finished, 3 failed. Sending the same picture again reuses its album entry.
 
 ## Image upside down or cropped
 

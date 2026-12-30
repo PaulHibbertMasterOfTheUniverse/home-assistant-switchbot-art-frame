@@ -1,6 +1,6 @@
 # Third-party notices
 
-The authenticated Bluetooth transport draws on the MIT-licensed pySwitchbot project (https://github.com/sblibs/pySwitchbot). Its licence is reproduced below. No SwitchBot application binaries or packet captures are distributed. SwitchBot and Home Assistant names identify compatibility; this is an independent project.
+The authenticated Bluetooth transport draws on the MIT-licensed pySwitchbot project (https://github.com/sblibs/pySwitchbot). Its licence is reproduced below. No SwitchBot application binaries or packet captures are distributed. The original-frame download commands and status layout follow the MIT-licensed SwitchBot Art Frame Tools project by Gary Hughes (https://github.com/se0siris/ha-switchbot-art-frame); no code from it is included. SwitchBot and Home Assistant names identify compatibility; this is an independent project.
 
 ```text
 MIT License
