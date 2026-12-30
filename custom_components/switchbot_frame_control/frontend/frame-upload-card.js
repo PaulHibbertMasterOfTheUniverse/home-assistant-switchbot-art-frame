@@ -271,7 +271,7 @@ class FrameUploadCard extends HTMLElement {
     const labels={local:'Bluetooth only',hybrid:'Prefer Bluetooth; Wi-Fi/cloud when needed',wifi:'Wi-Fi only — uses SwitchBot cloud'};
     this.shadowRoot.querySelector('.connection-state').textContent=frame?`${frame.model==='frame1'?'Original AI Art Frame':'AI Art Frame 2'}${frame.panel_size?' · '+frame.panel_size+' inch':''} · ${labels[mode]||mode}`:'';
     for(const value of ['local','hybrid','wifi'])this.shadowRoot.querySelector('.mode-'+value).setAttribute('aria-pressed',String(mode===value));
-    this.shadowRoot.querySelector('.connection-note').textContent=frame?.model==='frame1'?'Original frame: stored pictures can be selected over Bluetooth. New pictures require Wi-Fi and SwitchBot cloud.':'Bluetooth-only mode delivers pictures locally. Wi-Fi mode sends the picture to SwitchBot cloud and needs internet access.';
+    this.shadowRoot.querySelector('.connection-note').textContent=frame?.model==='frame1'?'Original frame: stored pictures can be selected over Bluetooth. New pictures require Wi-Fi and SwitchBot cloud; Prefer Bluetooth asks the frame directly to download them.':'Bluetooth-only mode delivers pictures locally. Wi-Fi mode sends the picture to SwitchBot cloud and needs internet access.';
     const trigger=frame?.waterfall_entity?this._hass.states[frame.waterfall_entity]:null;
     this.shadowRoot.querySelector('.notification-state').textContent=trigger?`${trigger.attributes.friendly_name||'Notification switch'}: ${trigger.state}`:'';
     this.renderSendFeedback(frame,state);
